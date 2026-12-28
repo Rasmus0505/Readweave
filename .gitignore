@@ -1,0 +1,14 @@
+node_modules/
+.cache/
+dist/
+release/
+test-results/
+*.log
+*.env
+*.pem
+*.key
+*.user
+.DS_Store
+Thumbs.db
+/宣传视频/
+.env.*

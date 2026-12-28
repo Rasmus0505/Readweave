@@ -1,0 +1,33 @@
+{
+  "name": "readweave",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dictionary": "node tools/dictionary.mjs",
+    "build": "node tools/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "e2e": "node tools/browser-check.mjs",
+    "scopes": "node tools/scope-check.mjs",
+    "try": "node tools/try.mjs",
+    "firefox": "node tools/firefox-check.mjs",
+    "pack": "node tools/package.mjs"
+  },
+  "dependencies": {
+    "fflate": "0.8.4",
+    "lucide-preact": "0.577.0",
+    "preact": "10.28.4"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "@types/chrome": "0.1.38",
+    "@types/node": "24.19.5",
+    "csv-parse": "7.0.3",
+    "esbuild": "0.28.2",
+    "playwright": "1.59.1",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  }
+}
