@@ -4,7 +4,7 @@
 
 *Turn the pages you already read into comprehensible English, one phrase at a time.*
 
-[下载 Chrome / Edge 扩展](https://github.com/Rasmus0505/Readweave/releases/download/v0.1.0/Readweave-0.1.0-Chromium.zip) · [其他浏览器与校验清单](https://github.com/Rasmus0505/Readweave/releases/latest) · [Apache-2.0](LICENSE)
+[下载 Chrome / Edge 扩展](https://github.com/Rasmus0505/Readweave/releases/download/v0.1.1/Readweave-0.1.1-Chromium.zip) · [其他浏览器与校验清单](https://github.com/Rasmus0505/Readweave/releases/latest) · [Apache-2.0](LICENSE)
 
 无需注册 · 离线优先 · 不使用本地大模型
 
@@ -15,7 +15,7 @@
 ## 先用起来
 
 - **首次安装：** 下载上方 Chromium ZIP，解压至固定文件夹，不要下载 GitHub 的 Code → Download ZIP（那是源码）。无需 Node.js 或 API Key。
-- **日常 Chrome / Edge：** 在 `chrome://extensions/` 或 `edge://extensions/` 开启开发者模式，点击「加载已解压的扩展程序」，选择 `dist/chromium`。如果拿到的是 `Readweave-0.1.0-Chromium.zip`，先解压，再选择直接包含 `manifest.json` 的目录，安装后不要移动此目录。
+- **日常 Chrome / Edge：** 在 `chrome://extensions/` 或 `edge://extensions/` 开启开发者模式，点击「加载已解压的扩展程序」，选择解压后直接包含 `manifest.json` 的目录。自行构建则选 `dist/chromium`。安装后不要移动此目录。
 - **Firefox 142+ 桌面：** 打开 `about:debugging#/runtime/this-firefox`，点「临时载入附加组件」，选择 `dist/firefox/manifest.json` 或 Firefox 临时包。重启后需重新载入，长期安装需要签名。
 - **Safari：** `dist/safari` 是供 macOS 上 Safari Web Extension Converter 使用的源目录，未转换、签名或在 Apple 设备上验证。不是可直接安装的应用。
 

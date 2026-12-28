@@ -1,5 +1,5 @@
 import { createContext, type ComponentChildren } from 'preact'
-import { useContext, useEffect, useRef, useState } from 'preact/hooks'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { ArrowRight, Check, Volume2, X } from 'lucide-preact'
 import { request, speakableError, type Snapshot } from './bridge.ts'
 import { levels, type Entry, type Context, type Profile, type Voice } from './model.ts'
@@ -136,7 +136,7 @@ export function Dialog({
   onClose: () => void
   children: ComponentChildren
 }) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     function key(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose()
     }

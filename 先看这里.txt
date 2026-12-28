@@ -1,4 +1,4 @@
-织读 Readweave · Windows 体验版 0.1.0
+织读 Readweave · Windows 体验版 0.1.1
 
 下载扩展：https://github.com/Rasmus0505/Readweave/releases/latest
 Chrome / Edge 用户下载 Chromium.zip 结尾的文件并解压，直接看第二节。
