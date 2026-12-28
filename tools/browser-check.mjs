@@ -396,17 +396,34 @@ try {
   await app.getByRole('button', { name: '保存语音偏好' }).click()
   await until(async () => (await data()).profile.voice.lookup, 'voice prefs')
   await goto('listen')
-  if (
-    await app.evaluate(() =>
-      speechSynthesis.getVoices().some((voice) => voice.localService && /^(zh|en)/i.test(voice.lang)),
-    )
-  ) {
+  const speechStatus = await app.evaluate(async () => {
+    const voices = speechSynthesis.getVoices().filter((voice) => voice.localService)
+    const voice = voices.find((item) => /^en/i.test(item.lang)) || voices.find((item) => /^zh/i.test(item.lang))
+    if (!voice) return 'no local voice'
+    return new Promise((resolve) => {
+      const probe = new SpeechSynthesisUtterance('Test.')
+      probe.voice = voice
+      probe.lang = voice.lang
+      const timer = setTimeout(() => resolve('timeout'), 8000)
+      const finish = (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      }
+      probe.onend = () => finish('available')
+      probe.onerror = (event) => finish(event.error)
+      speechSynthesis.speak(probe)
+    })
+  })
+  if (speechStatus === 'available') {
     await app.locator('.reading-field').fill('Read a book.')
     await app.getByRole('button', { name: '开始伴读', exact: true }).click()
     await app.waitForFunction(() => speechSynthesis.speaking, null, { timeout: 4000 })
     await app.locator('.quote').filter({ hasText: 'Read a book.' }).first().waitFor({ timeout: 4500 })
     await app.getByRole('button', { name: '开始伴读', exact: true }).waitFor({ timeout: 8500 })
     pass('system speech began and ended with highlighted text, device muted')
+  } else {
+    assert.ok(['no local voice', 'synthesis-failed', 'synthesis-unavailable', 'audio-hardware'].includes(speechStatus), speechStatus)
+    console.warn(`SKIP system speech: browser voice probe returned ${speechStatus}`)
   }
   await app.getByRole('button', { name: '开始跟读录音' }).click()
   await app.getByText('结束录音').waitFor({ timeout: 5000 })
