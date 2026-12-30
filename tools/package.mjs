@@ -30,6 +30,15 @@ async function archive(name, folder, paths) {
   console.log(`Verified ${filename}: ${paths.length} files, ${(bytes.length / 1048576).toFixed(2)} MiB`)
 }
 
+const fonts = [
+  'LICENSE-Literata.txt',
+  'LICENSE-NotoSerifSC.txt',
+  'literata-latin-ext-wght-normal.woff2',
+  'literata-latin-wght-italic.woff2',
+  'literata-latin-wght-normal.woff2',
+  'noto-serif-sc-chinese-simplified-400-normal.woff2',
+  'noto-serif-sc-chinese-simplified-600-normal.woff2',
+]
 const assets = [
   'LICENSE',
   'manifest.json',
@@ -42,6 +51,10 @@ const assets = [
   'center.html',
   'side.html',
   ...[16, 32, 48, 128, 256].map((size) => `icon${size}.png`),
+  ...fonts.map((name) => 'fonts/' + name),
+  'pdf/pdf.mjs',
+  'pdf/pdf.worker.mjs',
+  ...(await readdir('dist/chromium/pdf/cmaps')).map((name) => 'pdf/cmaps/' + name),
   'dictionary/index.json',
   'dictionary/meta.json',
   ...Array.from({ length: 208 }, (_, index) => `dictionary/${Math.floor(index / 8)}-${index % 8}.json`),
@@ -67,6 +80,7 @@ for (const [folder, name] of [
 const source = [
   'LICENSE',
   '.github/workflows/verify.yml',
+  '.github/workflows/release.yml',
   '.gitignore',
   'package.json',
   'package-lock.json',
@@ -74,12 +88,21 @@ const source = [
   'design/mark.svg',
   'README.md',
   '双击试用织读.cmd',
+  '双击生成插件.cmd',
   '先看这里.txt',
   'docs/产品与验收.md',
   'docs/隐私与远程服务.md',
-  ...['start', 'sample', 'popup', 'compare', 'lookup'].map((name) => `docs/images/${name}.png`),
+  ...['before-after', 'switch', 'pair', 'home', 'popup', 'drill', 'full'].map(
+    (name) => `docs/images/${name}.png`,
+  ),
+  ...fonts.map((name) => 'assets/fonts/' + name),
+  ...['README.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'wrangler.jsonc'].map(
+    (name) => 'server/' + name,
+  ),
 ]
 for (const [folder, pattern] of [
+  ['server/src', /^[\w-]+\.ts$/],
+  ['server/test', /^[\w-]+\.test\.mjs$/],
   ['src', /^[\w-]+(?:\.d)?\.(tsx?|css)$/],
   ['tools', /^[\w-]+\.mjs$/],
   ['tests', /^[\w-]+\.test\.mjs$/],

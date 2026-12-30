@@ -1,0 +1,37 @@
+name: Release Readweave
+
+# Push a tag such as v0.7.0 and the packages appear on the releases page.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: The tag must match package.json
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: npm test
+      - run: npm run pack
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" release/Readweave-"$version"-*.zip release/SHA256SUMS.txt \
+            --verify-tag --title "织读 Readweave $GITHUB_REF_NAME" \
+            --notes "安装：下载 Readweave-$version-Chromium.zip，解压后在 chrome://extensions/ 加载里面直接含有 manifest.json 的文件夹。不要下载 Source code，那是源码。"

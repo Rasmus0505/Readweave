@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   ArrowRight,
-  BookMarked,
+  Check,
   ChevronRight,
   Headphones,
+  ListChecks,
   Mic,
   Plus,
-  Search,
   Sparkles,
   Trash2,
+  Undo2,
   Volume2,
 } from 'lucide-preact'
 import { request, speakableError } from './bridge.ts'
 import {
   assessmentBand,
   clamp,
+  compareDictation,
   dueCards,
   kinds,
   levelDefaults,
@@ -22,7 +24,9 @@ import {
   normalize,
   relatedCards,
   retention,
+  schedule,
   skillNames,
+  span,
   type Card,
   type Entry,
   type Grade,
@@ -32,7 +36,6 @@ import {
   Dialog,
   Empty,
   LevelPicker,
-  Lookup,
   Meter,
   PageTitle,
   percent,
@@ -40,145 +43,14 @@ import {
   RemoteAnswer,
   Section,
   speaker,
+  typingIn,
   useStore,
   when,
   WordCard,
 } from './ui.tsx'
+import { checks, levelNotes, levelSamples } from './sample.ts'
 import { wavAudio } from './speech.ts'
 
-const checks = [
-  [
-    ['The bag is on the chair.', 'Where is the bag?', '椅子上', '门边', '床下'],
-    ['Leo has two cats but no dogs.', 'Leo 养了几只狗？', '没有', '一只', '两只'],
-    ['It is cold, so Mia puts on a coat.', 'Mia 为什么穿外套？', '天冷', '下雨', '要睡觉'],
-  ],
-  [
-    ['The last bus leaves at six. We arrive at five.', 'Will we miss the bus?', '不会', '一定会', '车已取消'],
-    [
-      'Ana walks to school on sunny days. Today she took a bus because of the rain.',
-      'Why did Ana take a bus?',
-      'It was raining.',
-      'It was sunny.',
-      'She was late.',
-    ],
-    ['Please turn off the light before you leave.', 'What should happen first?', '关灯', '离开', '开灯'],
-  ],
-  [
-    [
-      'The soup was too hot to eat, so we waited.',
-      'What did we wait for?',
-      'The soup to cool.',
-      'More soup.',
-      'The cook to arrive.',
-    ],
-    [
-      'Even though the train left late, it got to the city on time.',
-      'What was delayed?',
-      'Departure only.',
-      'Arrival only.',
-      'Both.',
-    ],
-    [
-      'I borrowed a novel from Sam last week and returned it yesterday.',
-      'Who has the novel now?',
-      'Sam',
-      'The narrator',
-      'A shop',
-    ],
-  ],
-  [
-    [
-      'A ticket includes lunch unless you book the evening tour.',
-      'Who needs a separate meal?',
-      'Evening visitors.',
-      'Everyone.',
-      'Morning visitors.',
-    ],
-    [
-      'Most members voted to postpone the trip rather than call it off.',
-      'What do they prefer?',
-      'Going later.',
-      'Cancelling the trip.',
-      'Leaving early.',
-    ],
-    [
-      'The device works without a network, provided that the map was saved earlier.',
-      'What is essential for offline use?',
-      'A downloaded map.',
-      'A new account.',
-      'A stronger signal.',
-    ],
-  ],
-  [
-    [
-      'Had I known the library was closed, I would have stayed home.',
-      'Which claim is best supported?',
-      'I did not know about the closure.',
-      'I knew and stayed home.',
-      'The library was open.',
-    ],
-    [
-      'The pilot attracted fewer riders than expected, yet those who joined returned frequently.',
-      'What was the main weakness?',
-      'Initial uptake.',
-      'Retention.',
-      'Reliability.',
-    ],
-    [
-      'The increase in applications coincided with lower fees, but the survey did not establish causation.',
-      'Which claim is justified?',
-      'The changes happened together.',
-      'Fees caused the increase.',
-      'Lower fees had no effect.',
-    ],
-  ],
-  [
-    [
-      'The panel stopped short of endorsing the plan, citing the paucity of independent evidence.',
-      'What did the panel do?',
-      'Withheld approval.',
-      'Endorsed it with minor changes.',
-      'Dismissed independent evidence.',
-    ],
-    [
-      'Far from undermining the account, the discrepancy lends credence to the claim that the reports were independent.',
-      'How is the discrepancy interpreted?',
-      'It supports independence.',
-      'It invalidates all reports.',
-      'It proves a shared source.',
-    ],
-    [
-      'The proposal is not without merit, though its benefits hinge on a premise the authors leave untested.',
-      'What is the main reservation?',
-      'An unverified assumption.',
-      'A lack of benefits altogether.',
-      'An inaccurate calculation.',
-    ],
-  ],
-  [
-    [
-      'If the concession was intended to placate detractors, its effect was, if anything, to embolden them.',
-      'Which implication best fits?',
-      'Critics grew more assertive.',
-      'Critics were appeased.',
-      'The concession was withdrawn.',
-    ],
-    [
-      'The ostensible precision of the estimate belies the tenuousness of the assumptions underpinning it.',
-      'What does the author imply?',
-      'The precision is misleading.',
-      'The assumptions ensure accuracy.',
-      'The estimate is deliberately vague.',
-    ],
-    [
-      'To read the silence as acquiescence is to presuppose the very freedom to dissent that is in dispute.',
-      'What flaw is identified?',
-      'Assuming a contested condition.',
-      'Equating dissent with agreement.',
-      'Ignoring an explicit objection.',
-    ],
-  ],
-]
 function shuffled<Result>(list: Result[]) {
   const next = [...list]
   for (let index = next.length - 1; index > 0; index--) {
@@ -223,89 +95,89 @@ export function Assessment() {
   }
   async function apply() {
     await profile({ ...levelDefaults(level), initialized: true })
-    go('home')
+    go(snap.controls.global ? 'home' : 'welcome/1')
   }
+  const right = results.filter((item) => item.pass).length
   return (
-    <>
-      <PageTitle caption="PLACEMENT / 校准" title={done ? '本次阅读起点建议' : '找到适合你的起点'} />
-      <div class="narrow stack">
-        {!started || done ? (
-          <Section
-            title={
-              done
-                ? `${results.filter((item) => item.pass).length} / 8 题正确 · 建议 ${levels[level]}`
-                : '你现在读英语的感受'
-            }
-            description={
-              done
-                ? '这是短篇阅读的粗略估计，不是正式语言等级。你可以改选，只有确认后才会重设五项阅读参数。'
-                : '选择接近你的阅读起点，或让八道短阅读题帮你调整。'
-            }
-          >
-            <LevelPicker value={level} onPick={setLevel} />
-            <p class="quote">{checks[level][0][0]}</p>
-            <p class="muted">
-              {
-                [
-                  '从图片、短词和简单指令开始',
-                  '能读懂简单的日常语句',
-                  '能理解常见事务和短消息',
-                  '能抓住熟悉主题文章的主旨',
-                  '能读懂较复杂的新闻和议论',
-                  '能处理抽象概念、长句和言外之意',
-                  '能辨析细微语气、修辞与论证',
-                ][level]
-              }
-            </p>
-            <div class="row">
-              <button class="primary" disabled={loading} onClick={apply}>
-                采用这个起点 <ArrowRight size={16} />
+    <div class="narrow stack">
+      <PageTitle
+        title={
+          done
+            ? `建议从 ${levels[level].replace(' · ', ' ')} 开始`
+            : started
+              ? '阅读自测'
+              : '找到适合你的起点'
+        }
+      >
+        {done
+          ? `答对 ${right} / 8 题。这是短篇阅读的粗略估计，觉得不准可以改选。`
+          : started
+            ? undefined
+            : '挑一句刚好读得懂的话，或者做八道短题，让题目来判断。'}
+      </PageTitle>
+      {!started || done ? (
+        <>
+          <LevelPicker value={level} onPick={setLevel} />
+          <div class="stack-tight">
+            <p class="passage">{levelSamples[level]}</p>
+            <p class="muted">{levelNotes[level]}</p>
+          </div>
+          <div class="row">
+            <button class="primary" disabled={loading} onClick={apply}>
+              从这里开始 <ArrowRight size={16} />
+            </button>
+            <button
+              class="outline"
+              onClick={() => {
+                setStarted(true)
+                setDone(false)
+                setResults([])
+                setUsed([])
+              }}
+            >
+              {done ? '再测一次' : '做八道短题'}
+            </button>
+          </div>
+          {snap.data.profile.initialized && (
+            <p class="footnote">重新选择起点，会把目前自动调整过的难度重置。收藏和复习记录不变。</p>
+          )}
+        </>
+      ) : (
+        <div class="sheet">
+          <div class="spread">
+            <small>第 {results.length + 1} 题，共 8 题。不查词，凭感觉读。</small>
+          </div>
+          <Meter value={results.length / 8} />
+          <p class="passage">{current.question[0]}</p>
+          <b>{current.question[1]}</b>
+          <div class="stack-tight">
+            {[...current.answers, '暂时不确定'].map((answer) => (
+              <button class="answer-choice" onClick={() => choose(answer)}>
+                {answer}
+                <ChevronRight size={16} />
               </button>
-              <button
-                class="outline"
-                onClick={() => {
-                  setStarted(true)
-                  setDone(false)
-                  setResults([])
-                  setUsed([])
-                }}
-              >
-                {done ? '再测一次' : '开始自适应测试'}
-              </button>
-            </div>
-          </Section>
-        ) : (
-          <Section
-            title={`阅读理解 · ${results.length + 1} / 8`}
-            description="不查词，不看提示。答对后会尝试更难的材料。"
-          >
-            <Meter value={results.length / 8} />
-            <p class="passage">{current.question[0]}</p>
-            <b>{current.question[1]}</b>
-            <div class="stack-tight">
-              {[...current.answers, '暂时不确定'].map((answer) => (
-                <button class="answer-choice" onClick={() => choose(answer)}>
-                  {answer}
-                  <ChevronRight size={16} />
-                </button>
-              ))}
-            </div>
-          </Section>
-        )}
-        <button class="link" onClick={() => go('settings/data')}>
-          已有词库？导入学习记录 <ChevronRight size={15} />
-        </button>
-      </div>
-    </>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
+const orders = {
+  updated: ['最近更新', (first: Card, second: Card) => second.updated - first.updated],
+  due: ['最先到期', (first: Card, second: Card) => first.due - second.due],
+  weak: ['最容易忘', (first: Card, second: Card) => retention(first) - retention(second)],
+  word: ['字母顺序', (first: Card, second: Card) => first.word.localeCompare(second.word)],
+} as const
 export function Library({ detail }: { detail?: string }) {
-  const { snap, go, run } = useStore(),
+  const { snap, go, run, confirm } = useStore(),
     [query, setQuery] = useState(''),
     [kind, setKind] = useState('全部'),
     [filter, setFilter] = useState('收藏'),
     [add, setAdd] = useState(false),
-    [lookup, setLookup] = useState(false),
+    [order, setOrder] = useState<keyof typeof orders>('updated'),
+    [picking, setPicking] = useState(false),
+    [picked, setPicked] = useState<string[]>([]),
     [limit, setLimit] = useState(40)
   const data = snap.data
   const current = detail ? data.cards[decodeURIComponent(detail)] : undefined
@@ -322,7 +194,28 @@ export function Library({ detail }: { detail?: string }) {
         (kind === '全部' || card.kind === kind) &&
         [card.word, card.meaning, card.note, card.text].join(' ').toLowerCase().includes(query.toLowerCase()),
     )
-    .sort((first, second) => second.updated - first.updated)
+    .sort(orders[order][1])
+  const chosen = picked.filter((id) => list.some((card) => card.id === id))
+  async function batch(action: 'known' | 'learn' | 'remove') {
+    if (
+      action === 'remove' &&
+      !(await confirm({
+        title: `删除 ${chosen.length} 个表达？`,
+        body: '它们的释义、笔记和复习记录会一起删除，不能恢复。',
+        action: '删除',
+        danger: true,
+      }))
+    )
+      return
+    const count = await run(
+      request('cards', { ids: chosen, action }),
+      { known: '已标为掌握', learn: '已标为重点学', remove: '已删除' }[action],
+    )
+    if (count) {
+      setPicked([])
+      setPicking(false)
+    }
+  }
   async function create(event: SubmitEvent) {
     event.preventDefault()
     const form = new FormData(event.currentTarget as HTMLFormElement)
@@ -345,13 +238,11 @@ export function Library({ detail }: { detail?: string }) {
   return (
     <>
       <PageTitle
-        caption="COLLECTION / 个人知识库"
         title="我的表达"
         action={
           <div class="row">
-            <button class="outline" onClick={() => setLookup(true)}>
-              <Search size={16} />
-              查词
+            <button class="outline" onClick={() => go('settings/data')}>
+              导入 / 导出
             </button>
             <button class="primary" onClick={() => setAdd(true)}>
               <Plus size={16} />
@@ -360,25 +251,20 @@ export function Library({ detail }: { detail?: string }) {
           </div>
         }
       />
-      <section class="card">
+      <div class="stack">
         <div class="spread filters">
-          <div class="segments">
+          <div class="segments" role="group" aria-label="看哪些">
             {['收藏', '待复习', '查词历史'].map((label) => (
-              <button class={label === filter ? 'selected' : ''} onClick={() => setFilter(label)}>
+              <button
+                aria-pressed={label === filter}
+                class={label === filter ? 'selected' : ''}
+                onClick={() => setFilter(label)}
+              >
                 {label}
               </button>
             ))}
           </div>
           <div class="row">
-            <select
-              value={kind}
-              aria-label="知识类型"
-              onChange={(event) => setKind(event.currentTarget.value)}
-            >
-              {['全部', ...kinds].map((item) => (
-                <option>{item}</option>
-              ))}
-            </select>
             <input
               aria-label="搜索表达"
               type="search"
@@ -386,68 +272,160 @@ export function Library({ detail }: { detail?: string }) {
               value={query}
               onInput={(event) => setQuery(event.currentTarget.value)}
             />
+            <select
+              value={kind}
+              aria-label="知识类型"
+              onChange={(event) => setKind(event.currentTarget.value)}
+            >
+              <option value="全部">全部类型</option>
+              {kinds.map((item) => (
+                <option>{item}</option>
+              ))}
+            </select>
+            <select
+              value={order}
+              aria-label="排序"
+              onChange={(event) => setOrder(event.currentTarget.value as typeof order)}
+            >
+              {Object.entries(orders).map(([key, [label]]) => (
+                <option value={key}>{label}</option>
+              ))}
+            </select>
           </div>
         </div>
         {list.length ? (
           <>
-            <small>{list.length} 条记录 · 按最近更新排列</small>
-            <div class="list">
-              {list.slice(0, limit).map((card) => (
-                <button class="list-row card-row" onClick={() => go('study/' + encodeURIComponent(card.id))}>
-                  <div>
-                    <strong>{card.word}</strong>
-                    <small>{card.meaning.split('\n')[0] || card.note || '待补充释义'}</small>
-                  </div>
-                  <span class="tag">
-                    {card.kind}
-                    {card.sense ? ' · ' + card.sense : ''}
-                  </span>
-                  <span>
-                    {card.pinned === 'known'
-                      ? '已指定掌握'
-                      : card.reviews
-                        ? `保持估计 ${percent(retention(card))}`
-                        : '未检测'}
-                  </span>
-                  <span>
-                    {card.pinned === 'known' ? '不再提示' : when(card.due)}
-                    <ChevronRight size={15} />
-                  </span>
-                </button>
-              ))}
+            <div class="spread">
+              <small>{list.length} 个</small>
+              <button
+                class="link"
+                aria-pressed={picking}
+                onClick={() => {
+                  setPicking(!picking)
+                  setPicked([])
+                }}
+              >
+                <ListChecks size={15} />
+                {picking ? '退出多选' : '多选'}
+              </button>
+            </div>
+            <div>
+              {list.slice(0, limit).map((card) => {
+                const body = (
+                  <>
+                    {picking && (
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(card.id)}
+                        aria-label={`选择 ${card.word}`}
+                        onChange={(event) =>
+                          setPicked(
+                            event.currentTarget.checked
+                              ? [...picked, card.id]
+                              : picked.filter((id) => id !== card.id),
+                          )
+                        }
+                      />
+                    )}
+                    <div>
+                      <strong>{card.word}</strong>
+                      <small>{card.meaning.split('\n')[0] || card.note || '还没有释义'}</small>
+                    </div>
+                    {(card.kind !== '单词' || card.sense) && (
+                      <span class="tag">{card.sense || card.kind}</span>
+                    )}
+                    <span class="when">
+                      {card.pinned === 'known'
+                        ? '已掌握'
+                        : !card.saved
+                          ? `查过 ${card.lookups} 次`
+                          : when(card.due)}
+                    </span>
+                  </>
+                )
+                return picking ? (
+                  <label class="list-row card-row" key={card.id}>
+                    {body}
+                  </label>
+                ) : (
+                  <button
+                    key={card.id}
+                    class="list-row card-row"
+                    onClick={() => go('study/' + encodeURIComponent(card.id))}
+                  >
+                    {body}
+                  </button>
+                )
+              })}
             </div>
             {limit < list.length && (
               <button class="subtle" onClick={() => setLimit(limit + 80)}>
-                显示更多
+                再显示 {Math.min(80, list.length - limit)} 个
               </button>
             )}
+            {picking && (
+              <div class="spread batch">
+                <span>已选 {chosen.length} 个</span>
+                <div class="row gap-s">
+                  <button
+                    onClick={() =>
+                      setPicked(chosen.length === list.length ? [] : list.map((card) => card.id))
+                    }
+                  >
+                    {chosen.length === list.length ? '全不选' : '全选'}
+                  </button>
+                  <button disabled={!chosen.length} onClick={() => batch('known')}>
+                    已掌握
+                  </button>
+                  <button disabled={!chosen.length} onClick={() => batch('learn')}>
+                    重点学
+                  </button>
+                  <button disabled={!chosen.length} onClick={() => batch('remove')}>
+                    删除
+                  </button>
+                </div>
+              </div>
+            )}
           </>
+        ) : query || kind !== '全部' ? (
+          <Empty
+            title="没有符合的表达"
+            info="换个关键词，或者清空筛选条件。"
+            action={
+              <button
+                class="outline"
+                onClick={() => {
+                  setQuery('')
+                  setKind('全部')
+                }}
+              >
+                清空筛选
+              </button>
+            }
+          />
+        ) : filter === '待复习' && data && Object.values(data.cards).some((card) => card.saved) ? (
+          <Empty title="没有到期的" info="都还记得牢。到时间会自动回到这里。" />
         ) : (
           <Empty
-            title={query ? '没有匹配的表达' : '这里还没有记录'}
-            info="点网页中的英文查词，选择收藏，或添加你自己的表达。"
+            title="这里还没有表达"
+            info="在网页或文章里点一个词，选「加入复习」。也可以自己添加，或导入现成的词表。"
             action={
-              <button class="subtle" onClick={() => go('settings/data')}>
-                导入词表
+              <button class="outline" onClick={() => go('reader/sample')}>
+                去示例短文里找一个
               </button>
             }
           />
         )}
-      </section>
-      {lookup && (
-        <Dialog title="离线词典" onClose={() => setLookup(false)}>
-          <Lookup />
-        </Dialog>
-      )}
+      </div>
       {add && (
-        <Dialog title="添加一条学习内容" onClose={() => setAdd(false)}>
+        <Dialog title="添加表达" onClose={() => setAdd(false)}>
           <form class="stack" onSubmit={create}>
             <label>
-              表达或知识点
-              <input name="word" required maxLength={125} placeholder="如：look forward to" />
+              表达
+              <input name="word" required maxLength={125} placeholder="look forward to" />
             </label>
             <label>
-              知识类型
+              类型
               <select name="kind">
                 {kinds.map((item) => (
                   <option>{item}</option>
@@ -455,15 +433,15 @@ export function Library({ detail }: { detail?: string }) {
               </select>
             </label>
             <label>
-              释义或规则
-              <textarea name="meaning" placeholder="单词和短语留空时会查离线词典" />
+              释义
+              <textarea name="meaning" placeholder="留空会自动查词典" />
             </label>
             <label>
-              语境原句
+              例句
               <textarea name="example" />
             </label>
             <label>
-              自己的笔记
+              笔记
               <input name="note" />
             </label>
             <button class="primary" type="submit">
@@ -474,16 +452,23 @@ export function Library({ detail }: { detail?: string }) {
       )}
       {current && (
         <Dialog title="表达详情" onClose={() => go('study')}>
-          <LibraryDetail card={current} />
+          <LibraryDetail key={current.id} card={current} />
           <div class="row">
-            <button class="subtle" onClick={() => go('review/' + encodeURIComponent(current.id))}>
-              单独练习
+            <button class="outline" onClick={() => go('review/' + encodeURIComponent(current.id))}>
+              现在练一次
             </button>
             <button
               class="danger"
               onClick={async () => {
-                if (confirm('移除此条记录及其复习历史？')) {
-                  await run(request('card', { action: 'remove', id: current.id }))
+                if (
+                  await confirm({
+                    title: `删除「${current.word}」？`,
+                    body: '释义、笔记和复习记录会一起删除，不能恢复。',
+                    action: '删除',
+                    danger: true,
+                  })
+                ) {
+                  await run(request('card', { action: 'remove', id: current.id }), '已删除')
                   go('study')
                 }
               }}
@@ -514,14 +499,14 @@ function LibraryDetail({ card }: { card: Card }) {
       }),
     )
   }, [card.id])
-  if (!entry) return <p>读取词条…</p>
+  if (!entry) return <p class="muted">正在读取…</p>
   return (
     <>
       <WordCard entry={entry} context={{ text: card.text, original: card.original, site: card.site }} />
-      {card.note && <p class="quote">{card.note}</p>}
+      {card.note && <p class="quote pre">{card.note}</p>}
       {card.examples.length > 1 && (
         <details>
-          <summary>更多真实语境 · {card.examples.length}</summary>
+          <summary>遇见过 {card.examples.length} 次</summary>
           {card.examples.map((example) => (
             <p class="quote">
               {example.text}
@@ -530,19 +515,27 @@ function LibraryDetail({ card }: { card: Card }) {
           ))}
         </details>
       )}
-      <div class="row tags">
-        {Object.entries(card.skills).map(([skill, pair]) => (
-          <span class="tag">
-            {skillNames[skill as Skill]} {pair[0]}/{pair[1]}
+      {card.reviews > 0 && (
+        <div class="facts">
+          <span>
+            现在大约还记得 <b>{percent(retention(card))}</b>
           </span>
-        ))}
-      </div>
+          {Object.entries(card.skills).map(([skill, pair]) => (
+            <span>
+              {skillNames[skill as Skill]}{' '}
+              <b>
+                {pair[0]}/{pair[1]}
+              </b>
+            </span>
+          ))}
+        </div>
+      )}
       {related.length > 0 && (
         <div>
-          <h3>关联表达</h3>
+          <h3>相关的表达</h3>
           {related.map((item) => (
             <button class="list-row" onClick={() => go('study/' + encodeURIComponent(item.card.id))}>
-              <b>
+              <b class="serif">
                 {item.card.word} {item.card.sense}
               </b>
               <span>
@@ -605,6 +598,7 @@ function decideFormat(card: Card) {
 export function Review({ detail }: { detail?: string }) {
   const { snap, go, run } = useStore(),
     { data } = snap
+  const [log, setLog] = useState<{ id: string; word: string; passed: boolean }[]>([])
   const target = detail ? data.cards[decodeURIComponent(detail)] : undefined
   const [practice, setPractice] = useState(false),
     [done, setDone] = useState<string[]>([]),
@@ -614,11 +608,16 @@ export function Review({ detail }: { detail?: string }) {
     [answer, setAnswer] = useState(''),
     [busy, setBusy] = useState(false)
   const available = target
-    ? [target]
+    ? done.length
+      ? []
+      : [target]
     : practice
-      ? Object.values(data.cards).filter((card) => card.saved)
+      ? Object.values(data.cards)
+          .filter((card) => card.saved && card.pinned !== 'known')
+          .sort((first, second) => first.due - second.due)
       : dueCards(data)
-  const queue = available.filter((card) => !done.includes(card.id))
+  // A forgotten word is due again minutes later and may rejoin this round. Extra practice shows each word once.
+  const queue = practice || target ? available.filter((card) => !done.includes(card.id)) : available
   const card = queue[index % Math.max(queue.length, 1)]
   const mode = card ? (format === 'auto' ? decideFormat(card) : format) : 'recall'
   const sample = card ? exampleFor(card) : undefined
@@ -657,37 +656,104 @@ export function Review({ detail }: { detail?: string }) {
         grade: verified ? (correct ? 2 : 0) : grade,
         verified,
       }),
-      verified ? (correct ? '独立答对' : '已安排再次练习') : undefined,
+      undefined,
     )
     if (result) {
+      const passed = verified ? correct : grade >= 2
       setDone([...done, card.id])
+      setLog([...log, { id: card.id, word: card.word, passed }])
       clear()
       setIndex(0)
     }
     setBusy(false)
   }
-  const practiceText = available
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (card) return
+    const timer = setInterval(() => tick((count) => count + 1), 20000)
+    return () => clearInterval(timer)
+  }, [!card])
+  async function undo() {
+    if (busy || !log.length) return
+    const card = await run<Card>(request('undo'))
+    if (!card) return
+    setDone(done.filter((id) => id !== card.id))
+    setLog(log.slice(0, -1))
+    clear()
+    setIndex(0)
+  }
+  function skip() {
+    if (queue.length < 2) return
+    clear()
+    setIndex(index + 1)
+  }
+  const checked = exact && !!answer.trim()
+  const pass = () => {
+    if (!show) setShow(true)
+    else if (checked) void grade(correct ? 2 : 0)
+  }
+  const keys = useRef<(event: KeyboardEvent) => void>()
+  keys.current = (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+    if (document.querySelector('.dialog')) return
+    if (typingIn(event.target)) {
+      // Enter answers an exact question. Free writing keeps it for new lines.
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        card &&
+        exact &&
+        (event.target as Element).matches('.reply-field')
+      ) {
+        event.preventDefault()
+        pass()
+      }
+      return
+    }
+    const key = event.key.toLowerCase()
+    if (key === 'z') return void undo()
+    if (!card) return
+    if (key === ' ' || key === 'enter') {
+      if ((event.target as Element).closest('button,a,summary')) return
+      event.preventDefault()
+      pass()
+    } else if (show && !checked && /^[1-4]$/.test(key)) void grade((Number(key) - 1) as Grade)
+    else if (key === 's') skip()
+    else if (key === 'p')
+      void speaker.play(
+        [card.word],
+        data.profile.voice,
+        data.profile.level,
+        () => {},
+        () => {},
+      )
+  }
+  useEffect(() => {
+    const press = (event: KeyboardEvent) => keys.current!(event)
+    window.addEventListener('keydown', press)
+    return () => window.removeEventListener('keydown', press)
+  }, [])
+  const practiceText = (available.length ? available : done.map((id) => data.cards[id]).filter(Boolean))
     .slice(0, 6)
     .map((card) => card.word + ' · ' + card.meaning.slice(0, 50))
     .join('\n')
+  const remembered = log.filter((item) => item.passed).length,
+    missed = log.filter((item) => !item.passed)
+  const upNext = Object.values(data.cards)
+    .filter((card) => card.saved && card.pinned !== 'known' && card.due > Date.now())
+    .sort((first, second) => first.due - second.due)[0]
+  const prompt = {
+    sentence: '用它写一个新句子。',
+    use: '想一个真实场景，用它说出你的想法。',
+    grammar: '这条规则什么时候用？试着举个例子。',
+    speak: '听一遍，再录下自己的发音。',
+    blank: '原句里找不到这个词形，改成回想意思。',
+  }[mode as string]
   return (
-    <>
+    <div class="narrow stack">
       <PageTitle
-        caption="RECALL / 间隔复习"
-        title="复习队列"
+        title="复习"
         action={
-          <button class="outline" onClick={() => go('study')}>
-            <BookMarked size={16} />
-            我的表达
-          </button>
-        }
-      />
-      <div class="narrow stack">
-        <div class="spread">
-          <div class="row">
-            <span class="tag">本轮完成 {done.length}</span>
-            <small>剩余 {queue.length}</small>
-          </div>
           <select
             aria-label="练习方式"
             value={format}
@@ -700,147 +766,182 @@ export function Review({ detail }: { detail?: string }) {
               <option value={value}>{label}</option>
             ))}
           </select>
-        </div>
-        {card ? (
-          <div class="card exercise" key={card.id}>
-            <div class="spread">
-              <span class="eyebrow">
-                {formats[mode]} · {card.kind}
-              </span>
-              <button
-                class="link"
-                disabled={queue.length < 2}
-                onClick={() => {
-                  clear()
-                  setIndex(index + 1)
-                }}
-              >
-                稍后再练 <ChevronRight size={14} />
-              </button>
+        }
+      />
+      {(card || log.length > 0) && (
+        <div class="stack-tight">
+          <Meter value={done.length / Math.max(1, done.length + queue.length)} />
+          <div class="spread">
+            <small>
+              完成 {done.length}，还剩 {queue.length}
+            </small>
+            <div class="row">
+              {log.length > 0 && (
+                <button class="link" onClick={undo}>
+                  <Undo2 size={14} />
+                  撤销上一个
+                </button>
+              )}
+              {queue.length > 1 && (
+                <button class="link" onClick={skip}>
+                  稍后再练
+                </button>
+              )}
             </div>
-            {mode === 'blank' && sample?.answer ? (
-              <p class="passage">{sample.question}</p>
-            ) : mode === 'spell' || mode === 'listen' ? (
-              <div class="audio-prompt">
-                <Play text={card.word} label="播放目标表达" />
-                <p>{mode === 'spell' ? '听后拼写这个表达。' : '听后在心里说出意思。'}</p>
+          </div>
+        </div>
+      )}
+      {card ? (
+        <div class="sheet exercise" key={card.id}>
+          <small>
+            {formats[mode]}
+            {card.kind !== '单词' && ` · ${card.kind}`}
+          </small>
+          {mode === 'blank' && sample?.answer ? (
+            <p class="passage">{sample.question}</p>
+          ) : mode === 'spell' || mode === 'listen' ? (
+            <div class="audio-prompt">
+              <Play text={card.word} label="播放" />
+              <p>{mode === 'spell' ? '听写出这个表达。' : '听一遍，想想它的意思。'}</p>
+            </div>
+          ) : mode === 'translate' ? (
+            <p class="passage pre">{card.meaning || '这个表达还没有释义，请换一种练习方式。'}</p>
+          ) : (
+            <div class="stack-tight">
+              <div class="big-term">
+                {card.word} <Play text={card.word} />
               </div>
-            ) : mode === 'translate' ? (
-              <p class="passage">{card.meaning || '释义缺失，请先补充或切换题型。'}</p>
-            ) : (
-              <>
-                <div class="big-term">
-                  {card.word} <Play text={card.word} />
+              <p class="muted">{prompt || (sample?.text ? '它在这句话里是什么意思？' : '它是什么意思？')}</p>
+              {!prompt && sample?.text && normalize(sample.text) !== normalize(card.word) && (
+                <p class="english">{sample.text}</p>
+              )}
+            </div>
+          )}
+          {mode === 'speak' && <Recorder target={card.word} />}
+          {training && (
+            <textarea
+              class="reply-field"
+              aria-label="你的答案"
+              disabled={show}
+              spellcheck={false}
+              autoComplete="off"
+              rows={exact ? 1 : 3}
+              value={answer}
+              onInput={(event) => setAnswer(event.currentTarget.value)}
+              placeholder={exact ? '输入答案，回车核对' : '写下你的答案，再和参考对比'}
+            />
+          )}
+          {!show ? (
+            <button class="primary wide" onClick={() => setShow(true)}>
+              {checked ? '核对答案' : '显示答案'}
+            </button>
+          ) : (
+            <>
+              <div class="solution">
+                <div class="spread">
+                  <h2 class="serif">{solution || card.word}</h2>
+                  <Play text={card.word} />
                 </div>
-                <p>
-                  {mode === 'sentence'
-                    ? '用这个表达写一个新句子。'
-                    : mode === 'use'
-                      ? '设想一个真实场景，用这个表达说出你的想法。'
-                      : mode === 'grammar'
-                        ? '说一说这条规则的使用条件，试着给个例子。'
-                        : mode === 'speak'
-                          ? '听一遍，再录下自己的发音。'
-                          : mode === 'blank'
-                            ? '原句中没有可核对的词形，改用主动回忆。'
-                            : '不看提示，先想想它在语境中的意思。'}
-                </p>
-              </>
-            )}
-            {mode === 'speak' && <Recorder target={card.word} />}
-            {training && (
-              <textarea
-                class="reply-field"
-                disabled={show}
-                spellcheck={false}
-                autoComplete="off"
-                value={answer}
-                onInput={(event) => setAnswer(event.currentTarget.value)}
-                placeholder={exact ? '输入答案，核对后自动判定' : '写下你的答案，再比对参考内容'}
-              />
-            )}
-            {!show ? (
-              <button class="primary wide" onClick={() => setShow(true)}>
-                {exact && answer.trim() ? '核对答案' : '显示参考答案'} <ArrowRight size={16} />
+                <p class="pre">{card.meaning || '还没有释义'}</p>
+                {sample?.text && <p class="english">{sample.text}</p>}
+                {card.original && <small>{card.original}</small>}
+                {card.note && <p class="pre">{card.note}</p>}
+              </div>
+              {answer && !exact && (
+                <RemoteAnswer
+                  task="explain"
+                  text={`目标表达：${card.word}。请批改我的${formats[mode]}：${answer}`}
+                >
+                  请 AI 看看我写的
+                </RemoteAnswer>
+              )}
+              {checked ? (
+                <button class="primary wide" disabled={busy} onClick={() => grade(correct ? 2 : 0)}>
+                  {correct ? '答对了' : '还差一点，过会儿再来'}，继续 <ArrowRight size={16} />
+                </button>
+              ) : (
+                <div class="grade-grid">
+                  {['忘记了', '有点模糊', '记得', '很轻松'].map((label, index) => (
+                    <button
+                      aria-label={label}
+                      title={`快捷键 ${index + 1}`}
+                      disabled={busy}
+                      onClick={() => grade(index as Grade)}
+                    >
+                      {label}
+                      <small>
+                        {span(schedule(card, index as Grade, Date.now(), data.profile.recallGoal).interval)}后
+                      </small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : log.length ? (
+        <div class="sheet">
+          <div>
+            <p class="big-term">
+              想起 {remembered} / {log.length}
+            </p>
+            <p class="muted">
+              {missed.length ? '没想起来的过几分钟会再出现。' : '全都记得，间隔会拉长。'}
+              {upNext && `下一个在 ${when(upNext.due)}。`}
+            </p>
+          </div>
+          {missed.length > 0 && (
+            <div class="row gap-s">
+              {missed.map((item) => (
+                <button class="choice serif" onClick={() => go('study/' + encodeURIComponent(item.id))}>
+                  {item.word}
+                </button>
+              ))}
+            </div>
+          )}
+          <div class="row">
+            <button class="primary" onClick={() => go('reader/shelf')}>
+              去读点东西
+            </button>
+            <button class="link" onClick={() => go('growth')}>
+              看记录
+            </button>
+          </div>
+        </div>
+      ) : (
+        <Empty
+          title="现在没有要复习的"
+          info={
+            upNext
+              ? `下一个在 ${when(upNext.due)}。想多练，可以不等到期就开始。`
+              : '读的时候收藏几个表达，它们会按记忆的快慢回到这里。'
+          }
+          action={
+            upNext ? (
+              <button class="outline" onClick={() => setPractice(true)}>
+                提前练一轮
               </button>
             ) : (
-              <>
-                <div class="solution">
-                  <div class="spread">
-                    <h2>{solution || card.word}</h2>
-                    <Play text={card.word} />
-                  </div>
-                  <p class="pre">{card.meaning || '暂无释义'}</p>
-                  {sample?.text && <p class="english">{sample.text}</p>}
-                  {card.original && <small>{card.original}</small>}
-                  {card.note && <p>{card.note}</p>}
-                </div>
-                {answer && !exact && (
-                  <RemoteAnswer
-                    task="explain"
-                    text={`目标表达：${card.word}。请批改我的${formats[mode]}：${answer}`}
-                  >
-                    请 AI 检查我的表达
-                  </RemoteAnswer>
-                )}
-                {exact && answer.trim() ? (
-                  <button class="primary wide" disabled={busy} onClick={() => grade(correct ? 2 : 0)}>
-                    {correct ? '答对了' : '还差一点'} · 记录并继续 <ArrowRight size={16} />
-                  </button>
-                ) : (
-                  <>
-                    <small>这次是自评，用于安排复习、微调辅助，不计入独立检测。</small>
-                    <div class="grade-grid">
-                      {['忘记了', '有点模糊', '记得', '很轻松'].map((label, index) => (
-                        <button disabled={busy} onClick={() => grade(index as Grade)}>
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </>
-            )}
-          </div>
-        ) : (
-          <section class="card">
-            <Empty
-              title={done.length ? '本轮完成' : '暂时没有到期内容'}
-              info="在网页上收藏表达，系统会按回忆表现安排下一次出现。"
-              action={
-                <div class="row">
-                  <button class="primary" onClick={() => go('reader/sample')}>
-                    试读短文
-                  </button>
-                  <button
-                    class="outline"
-                    onClick={() => {
-                      setPractice(true)
-                      setDone([])
-                      setIndex(0)
-                      if (!Object.values(data.cards).some((card) => card.saved)) go('study')
-                    }}
-                  >
-                    自由练习
-                  </button>
-                </div>
-              }
-            />
-          </section>
-        )}
-        {practiceText && (
-          <Section title="在新语境里再遇见" description="使用当前队列中的表达，换一个主题读短文。">
-            <RemoteAnswer task="practice" text={practiceText}>
-              生成补充阅读与理解题 <Sparkles size={16} />
-            </RemoteAnswer>
-          </Section>
-        )}
-      </div>
-    </>
+              <button class="outline" onClick={() => go('reader/sample')}>
+                读示例短文
+              </button>
+            )
+          }
+        />
+      )}
+      {practiceText && !show && (
+        <details>
+          <summary>用这些词生成一篇新短文</summary>
+          <RemoteAnswer task="practice" text={practiceText}>
+            <Sparkles size={15} /> 生成短文和理解题
+          </RemoteAnswer>
+        </details>
+      )}
+    </div>
   )
 }
 export function Recorder({ target }: { target: string }) {
-  const { notice, snap } = useStore()
+  const { notice, snap, confirm } = useStore()
   const recorder = useRef<MediaRecorder>(),
     preview = useRef(''),
     timer = useRef(0),
@@ -906,13 +1007,21 @@ export function Recorder({ target }: { target: string }) {
       setRecording(true)
     } catch {
       stream?.getTracks().forEach((track) => track.stop())
-      if (ticket === generation.current) notice('麦克风不可用或未授权。请在扩展独立页面允许麦克风。')
+      if (ticket === generation.current) notice('用不了麦克风。请在学习中心页面里允许使用麦克风，再试一次。')
     } finally {
       if (ticket === generation.current) setWaiting(false)
     }
   }
   async function assess() {
-    if (!blob || !confirm('发送本次录音和目标句到已配置的远程语音模型？录音默认只在此页面临时保留。')) return
+    if (
+      !blob ||
+      !(await confirm({
+        title: '发送这段录音？',
+        body: '录音和目标句会发给你配置的语音模型。录音不会保存在本机。',
+        action: '发送',
+      }))
+    )
+      return
     setBusy(true)
     try {
       const result = await request('speech', { text: target, audio: await wavAudio(blob) })
@@ -928,15 +1037,15 @@ export function Recorder({ target }: { target: string }) {
       <div class="row">
         <button class={recording ? 'danger' : 'outline'} disabled={waiting || busy} onClick={start}>
           <Mic size={16} />
-          {waiting ? '等待麦克风授权…' : recording ? '结束录音' : url ? '重新录音' : '开始跟读录音'}
+          {waiting ? '等待允许麦克风…' : recording ? '结束录音' : url ? '重新录音' : '录下跟读'}
         </button>
-        <small>限 30 秒 · 暂存在此页</small>
+        <small>最长 30 秒，不保存</small>
       </div>
       {url && !recording && (
         <>
           <audio controls src={url} />
           <button class="subtle" disabled={busy || waiting || snap.info.privacy} onClick={assess}>
-            {busy ? '正在分析…' : '授权发送本次录音，获取发音建议'}
+            {busy ? '正在听…' : '请 AI 听听发音'}
           </button>
         </>
       )}
@@ -953,7 +1062,7 @@ export function Listen() {
     [playing, setPlaying] = useState(false),
     [line, setLine] = useState(''),
     [dictation, setDictation] = useState(''),
-    [checked, setChecked] = useState(false)
+    [checked, setChecked] = useState<ReturnType<typeof compareDictation>>()
   const prefs = snap.data.profile,
     voice = prefs.voice
   useEffect(() => () => speaker.stop(), [])
@@ -984,51 +1093,51 @@ export function Listen() {
       true,
     )
   }
-  const clean = (value: string) => normalize(value.replace(/[.,?!]/g, ''))
   return (
     <>
       <PageTitle
-        caption="LISTEN & SPEAK / 听说"
-        title="听一句，说一句"
+        title="听说"
         action={
           <button class="outline" onClick={() => go('settings/voice')}>
-            语音偏好
+            语音设置
           </button>
         }
-      />
+      >
+        贴一段英文，先听，再跟读，最后试着默写。
+      </PageTitle>
       <div class="two">
-        <Section
-          title="听辨与影子跟读"
-          description="可粘贴自己的英文，或从网页选区带入。默认使用系统本地英语音色。"
-        >
+        <Section title="听和跟读">
           {hide ? (
             <div class="hidden-text">
-              <Headphones size={28} />
-              已隐藏原文
+              <Headphones size={28} strokeWidth={1.6} />
+              <span class="muted">原文已遮住，只用耳朵</span>
             </div>
           ) : (
             <textarea
+              aria-label="要听的英文"
               rows={6}
               class="reading-field"
               value={text}
               onInput={(event) => {
                 setText(event.currentTarget.value)
-                setChecked(false)
+                setChecked(undefined)
               }}
             />
           )}
-          {line && !hide && <p class="quote">{line}</p>}
+          {line && !hide && <p class="quote english">{line}</p>}
           <div class="row">
             <button class="primary" disabled={!text.trim()} onClick={play}>
               <Volume2 size={17} />
-              {playing ? '停止' : '开始伴读'}
+              {playing ? '停止' : '播放'}
             </button>
             <button class="outline" onClick={() => setHide(!hide)}>
-              {hide ? '显示原文' : '隐藏原文'}
+              {hide ? '显示原文' : '遮住原文'}
             </button>
           </div>
           <label>
-            播放速度 · {voice.rate.toFixed(2)}×
+            <span class="spread">
+              速度 <small class="num">{voice.rate.toFixed(2)}×</small>
+            </span>
             <input
               type="range"
               min="0.5"
@@ -1039,41 +1148,49 @@ export function Listen() {
             />
           </label>
           <small>
-            当前设置：{voice.accent} · 每句 {voice.repeat} 遍 · {voice.shadow ? '预留跟读时间' : '连续伴读'}
-            {voice.adaptive ? ' · 自动调整语速与停顿' : ''}
+            每句读 {voice.repeat} 遍{voice.shadow && '，读完留出跟读时间'}
+            {voice.adaptive && '，按你的水平放慢或加快'}
           </small>
           <Recorder key={text} target={text} />
         </Section>
-        <Section title="试着写下来" description="对照整段英文练习听写，标点及大小写不计。">
+        <Section title="默写">
           <textarea
-            placeholder="输入你听见的内容…"
+            aria-label="你听到的内容"
+            class="reading-field"
+            placeholder="听到什么写什么，标点和大小写不算"
             rows={6}
+            spellcheck={false}
             value={dictation}
             onInput={(event) => {
               setDictation(event.currentTarget.value)
-              setChecked(false)
+              setChecked(undefined)
             }}
           />
-          <button class="subtle" disabled={!dictation.trim()} onClick={() => setChecked(true)}>
+          <button
+            class="outline"
+            disabled={!dictation.trim()}
+            onClick={() => setChecked(compareDictation(text, dictation))}
+          >
+            <Check size={15} />
             对照原文
           </button>
           {checked && (
             <div class="quote">
-              <b>{clean(text) === clean(dictation) ? '拼写一致' : '再留意这些地方'}</b>
-              <p>
-                {text
-                  .split(/\s+/)
-                  .map((word, index) =>
-                    clean(word) === clean(dictation.split(/\s+/)[index] || '') ? (
-                      word + ' '
-                    ) : (
-                      <mark>{word} </mark>
-                    ),
-                  )}
+              <b>{checked.exact ? '一字不差' : `听对 ${checked.right} / ${checked.words.length} 个词`}</b>
+              <p class="english">
+                {checked.words.map((item) =>
+                  item.right ? (
+                    item.word + ' '
+                  ) : (
+                    <>
+                      <mark>{item.word}</mark>{' '}
+                    </>
+                  ),
+                )}
               </p>
+              {!checked.exact && <small>标出的是漏掉或写错的词。</small>}
             </div>
           )}
-          <small>自主练习，不将照抄或自我对照当作独立测验成绩。</small>
         </Section>
       </div>
     </>

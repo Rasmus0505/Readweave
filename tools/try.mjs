@@ -18,6 +18,7 @@ if (!existsSync(chrome) || !existsSync(resolve(folder, 'manifest.json')))
   )
 const check = process.argv.includes('--check')
 await mkdir(resolve(root, '.cache'), { recursive: true })
+if (check) await mkdir(resolve(root, '.cache/proof'), { recursive: true })
 const profile = check
   ? await mkdtemp(resolve(root, '.cache/launcher-'))
   : resolve(process.env.LOCALAPPDATA || homedir(), 'Readweave', 'TrialProfile')
@@ -38,12 +39,19 @@ else {
     for (let attempt = 0; attempt < 60 && !existsSync(portFile); attempt++) await sleep(150)
     const port = Number((await readFile(portFile, 'utf8')).split('\n')[0])
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
-    const page = browser.contexts()[0].pages()[0]
+    // A first start also opens the welcome page in its own tab.
+    const find = () =>
+      browser
+        .contexts()[0]
+        .pages()
+        .find((item) => item.url() === address)
+    for (let attempt = 0; attempt < 60 && !find(); attempt++) await sleep(150)
+    const page = find()
     await page.setViewportSize({ width: 1390, height: 1110 })
-    await page.getByText('今天的阅读', { exact: true }).waitFor({ timeout: 9000 })
+    await page.getByRole('heading', { name: '从你本来就想读的东西开始' }).waitFor({ timeout: 9000 })
     assert.equal(page.url(), address)
     await page.screenshot({ path: resolve(root, '.cache/proof/start.png'), fullPage: true })
-    await page.getByText('试读一篇', { exact: true }).click()
+    await page.getByRole('button', { name: '试读一篇' }).click()
     await page.waitForSelector('.word-mark', { timeout: 5000 })
     const marked = page.locator('.reading-copy.changed').first()
     await marked.hover()
@@ -56,8 +64,10 @@ else {
     await page.getByRole('button', { name: '加入复习' }).waitFor({ timeout: 4000 })
     await page.waitForFunction(
       async () =>
-        Object.values((await chrome.storage.local.get('data')).data?.cards || {}).some(
-          (card) => card.lookups === 1 && !card.saved,
+        Object.entries(await chrome.storage.local.get(null)).some(
+          ([key, cards]) =>
+            key.startsWith('cards:') &&
+            Object.values(cards).some((card) => card.lookups === 1 && !card.saved),
         ),
       null,
       { timeout: 4000 },

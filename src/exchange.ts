@@ -1,5 +1,6 @@
+import { bookText, htmlText, pdfText, shorten } from './books.ts'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import { dayKey, type Data } from './model.ts'
+import { dayKey, type Data, type Lesson } from './model.ts'
 
 export function csvRows(source: string, delimiter = ',') {
   const text = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
@@ -122,12 +123,103 @@ export function exportData(data: Data, kind: string) {
         )
         .join('\n')
   else content = writeCSV(rows)
+  saveFile(content, `Readweave-${dayKey()}`, kind)
+}
+export function saveFile(content: BlobPart, name: string, ext: string) {
   const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' })),
     link = document.createElement('a')
   link.href = url
-  link.download = `Readweave-${dayKey()}.${kind}`
+  link.download = `${
+    name
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'Readweave'
+  }.${ext}`
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+export function lessonMarkdown(lesson: Lesson) {
+  const body = lesson.paragraphs.flatMap((text, index) => {
+    const note = lesson.notes[index]?.trim()
+    return note ? [text, note.replace(/^/gm, '> ')] : [text]
+  })
+  return [`# ${lesson.title}`, `来源：${lesson.site}`, ...body].join('\n\n') + '\n'
+}
+export function paragraphsOf(text: string) {
+  const clean = text.replace(/\r\n?/g, '\n').trim()
+  const lines = clean.split('\n').map((line) => line.trim())
+  const broken = lines.filter(
+    (line, index) => line && lines[index + 1] && line.length > 40 && !/[.!?。！？:：…"”’)）]$/.test(line),
+  ).length
+  // Text copied from a PDF or an email breaks every line. Blank lines then mark the real paragraphs.
+  if (broken < 3 || broken < lines.filter(Boolean).length * 0.4) return lines.filter(Boolean)
+  return clean
+    .split(/\n\s*\n/)
+    .map((block) =>
+      block
+        .replace(/([A-Za-z])-\n\s*(?=[a-z])/g, '$1')
+        .replace(/([\u3400-\u9fff，。、；：])\s*\n\s*(?=[\u3400-\u9fff])/g, '$1')
+        .replace(/\s*\n\s*/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+}
+export function subtitleText(source: string) {
+  const spoken = source
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split(/\n{2,}/)
+    .flatMap((block) => {
+      const lines = block.split('\n')
+      const time = lines.findIndex((line) => line.includes('-->'))
+      // Headers, style blocks and notes carry no timing and are not speech.
+      return time < 0 ? [] : [lines.slice(time + 1).join(' ')]
+    })
+    .map((text) =>
+      text
+        .replace(/<[^>]+>|\{\\[^}]*\}/g, '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+  const paragraphs = ['']
+  for (const text of spoken) {
+    const last = paragraphs.length - 1
+    paragraphs[last] = (paragraphs[last] + ' ' + text).trim()
+    if (/[.!?。！？…"”]$/.test(text) && paragraphs[last].length > 160) paragraphs.push('')
+    else if (paragraphs[last].length > 600) paragraphs.push('')
+  }
+  return paragraphs.filter(Boolean).join('\n')
+}
+export async function lessonFile(file: File) {
+  const name = file.name.replace(/\.[^.]+$/, '')
+  if (/\.(?:pdf|epub)$/i.test(file.name)) {
+    if (file.size > 60e6) throw Error('文件超过 60 MB，请拆开再导入')
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const book = /pdf$/i.test(file.name) ? { title: '', text: await pdfText(bytes) } : bookText(bytes)
+    if (!book.text.trim()) throw Error('文件里没有可以阅读的文字')
+    return { title: book.title || name, ...shorten(book.text.trim()) }
+  }
+  if (file.size > 4e6) throw Error('文件超过 4 MB，请拆开再导入')
+  const source = (await file.text()).replace(/^\uFEFF/, '')
+  if (source.includes('\u0000')) throw Error('这不是文本文件')
+  const ext = file.name.toLowerCase().split('.').pop()
+  const text =
+    ext === 'srt' || ext === 'vtt'
+      ? subtitleText(source)
+      : ext === 'md' || ext === 'markdown'
+        ? source
+            .replace(/^---\n[\s\S]*?\n---\n/, '')
+            .replace(/```[\s\S]*?```/g, '')
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+            .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+            .replace(/(\*\*|__|`)(.+?)\1/g, '$2')
+        : ext === 'html' || ext === 'htm'
+          ? htmlText(source)
+          : source
+  if (!text.trim()) throw Error('文件里没有可以阅读的文字')
+  return { title: name, ...shorten(text.trim()) }
 }
 export async function readFile(file: File) {
   if (file.size > 32e6) throw Error('文件超过 32 MB，请分批导入')

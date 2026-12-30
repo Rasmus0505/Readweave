@@ -5,114 +5,231 @@ import {
   BookMarked,
   BookOpen,
   ChartNoAxesCombined,
-  ChevronRight,
+  ChevronDown,
   CircleHelp,
   Headphones,
   Home,
   Layers3,
-  Leaf,
   LockKeyhole,
   Menu,
   MessageSquareText,
+  Search,
   Settings2,
   X,
 } from 'lucide-preact'
 import { getSnapshot, request, speakableError, type Snapshot } from './bridge.ts'
-import { Brand, PageTitle, Section, speaker, Store, useStore, type Actions } from './ui.tsx'
+import {
+  applyTheme,
+  Brand,
+  Confirm,
+  Dialog,
+  Lookup,
+  Pack,
+  PageTitle,
+  Section,
+  speaker,
+  Store,
+  useStore,
+  type Actions,
+  type Question,
+} from './ui.tsx'
 import { Home as Dashboard, Growth } from './dashboard.tsx'
 import { Assessment, Library, Listen, Review } from './learning.tsx'
 import { Coach, Reader, Side } from './reading.tsx'
+import { Drill } from './drill.tsx'
 import { Settings } from './settings.tsx'
 import { Popup } from './popup.tsx'
-import { dueCards, levels, type Profile } from './model.ts'
+import { Palette } from './palette.tsx'
+import { Welcome } from './welcome.tsx'
+import { tongueName } from './tongue.ts'
+import { dueCards, type Profile } from './model.ts'
 
+applyTheme()
 const view = document.body.dataset.view
 const navigation = [
-  ['home', '今日阅读', Home],
-  ['reader', '沉浸阅读', BookOpen],
-  ['study', '我的表达', BookMarked],
-  ['review', '间隔复习', Layers3],
-  ['listen', '听说训练', Headphones],
-  ['coach', '英语老师', MessageSquareText],
-  ['growth', '成长记录', ChartNoAxesCombined],
+  ['home', '今天', Home],
+  ['review', '复习', Layers3],
+  ['settings', '设置', Settings2],
 ] as const
-const utility = [
-  ['settings', '阅读偏好', Settings2],
+// Still here for whoever wants them, but the web page is where the reading happens.
+const more = [
+  ['reader', '阅读', BookOpen],
+  ['study', '我的表达', BookMarked],
+  ['listen', '听说', Headphones],
+  ['coach', '英语老师', MessageSquareText],
+  ['growth', '成长', ChartNoAxesCombined],
   ['guide', '使用指南', CircleHelp],
 ] as const
 const currentRoute = () => location.hash.slice(1) || 'home'
 function Guide() {
   const { go } = useStore()
+  const [keys, setKeys] = useState<chrome.commands.Command[]>([])
+  useEffect(() => {
+    void chrome.commands
+      ?.getAll()
+      .then(setKeys)
+      .catch(() => {})
+  }, [])
   return (
     <>
-      <PageTitle caption="START HERE / 使用指南" title="从一个网页开始" />
-      <div class="narrow stack">
-        <Section title="01　手动开启，不改你的浏览习惯">
+      <PageTitle title="使用指南">先在一个网页上试试，其余的用到再看。</PageTitle>
+      <div class="stack guide">
+        <Section
+          title="网页怎么变"
+          action={
+            <button class="link" onClick={() => go('settings')}>
+              调整 <ArrowRight size={15} />
+            </button>
+          }
+        >
           <p>
-            先在「阅读偏好」选择自己的水平，或完成八道自适应阅读题。打开普通的中英文网页，点击浏览器工具栏里的织读图标，选择生效范围，再点「开启英语阅读」。快捷键为
-            Alt + Shift + R，浏览器或系统冲突时可在扩展快捷键中修改。
+            允许访问所有网站以后，你打开的中文网页会自动变成中英混排，不用再点。按钮和菜单也会变，付款、删除这类按钮会保留中文。
           </p>
           <p>
-            默认只在当前页面运行。标签页模式需要跨站权限，但只在指定标签页运行；网站模式持续对该主机生效；全局模式会处理所有允许的网页。关闭可还原当前页面。浏览器内置页、商店、受保护页面、输入框和代码不在范围内。
+            网页右下角的小条可以切换「日常」「学习」「全英文」。日常约两成英语，学习约三成，全英文是整页英语，指上去看中文。占比和难度可以在设置的「调节」里自己定。
           </p>
-          <button class="subtle" onClick={() => go('assessment')}>
-            校准阅读起点 <ArrowRight size={15} />
-          </button>
+          <p>
+            不想变的网站，关掉网页右下角的开关，再点「这个网站以后都关」。邮箱、聊天、银行、医疗类网站只在本机改写，文字不会发出去。
+          </p>
+          <p class="muted">浏览器内置页、扩展商店、你输入的内容、密码和代码不会被读取或修改。</p>
         </Section>
-        <Section title="02　读、查、听">
+        <Section
+          title="读、查、听"
+          action={
+            <button class="link" onClick={() => go('reader/sample')}>
+              打开示例短文 <ArrowRight size={15} />
+            </button>
+          }
+        >
           <p>
-            浅绿色下划标出值得学的表达。停留可看简短释义；点击展开双解词典和收藏；划选句子进入精读。改写内容有点状下划线，悬浮查看原句。点网页右下角的书本打开纯净阅读器，更多菜单可增加或排除区域。按
-            Esc 收起浮窗或停止朗读。
+            青色细线是织读改写过的地方，绿色粗一点的线是其中值得学的表达。指上去看简短释义，点一下看完整释义和收藏。划选一句话，可以精读整句。
           </p>
+          <p>指在任何英语上，都能看到「这里的中文」和整句原文。原文永远是准的，改写只是帮你读。</p>
           <p>
-            如果只是查看原文，我们不会判定你不认识这个词。主动选「没看懂」会改变后续难度；「改写有误」只作为质量反馈。发现错误请以原文为准。
+            不想让正文变化，就在插件弹窗里打开「只标注，不改动正文」。不想被打扰，就关掉「悬浮提示」，需要时再点。
           </p>
-          <button class="subtle" onClick={() => go('reader/sample')}>
-            阅读原创示例 <ArrowRight size={15} />
-          </button>
+          <p class="muted">
+            查看原文不会被当成「不认识」。选「没看懂」会让后面的内容变简单；「改写有误」只记录质量，不影响难度。
+          </p>
         </Section>
-        <Section title="03　复习与能力证据">
+        <Section title="更多用法">
           <p>
-            收藏后可在原句中做填空、听辨、听写或造句。回忆越稳定，复习间隔越长。未验证的行为不会直接变成能力成绩。成长页中英语接触量根据可见片段统计，不等于真正读懂，也不是考试成绩。
+            <b>开关：</b>网页右下角一直有一个。关掉马上看到原网页，还可以选「这个网站以后都关」。
+          </p>
+          <p>
+            <b>改了哪里：</b>点「改了 N 处」逐个跳过去看。细线可以在「设置 → 外观」换成底色或关掉。
+          </p>
+          <p>
+            <b>双语对照：</b>每段下面加另一种语言，英文网页配中文，中文网页配英语。
+          </p>
+          <p>
+            <b>翻译一句：</b>在网页上选中它。<b>写英语：</b>在输入框里写中文，点旁边的「译成英语」。
+          </p>
+          <p>
+            <b>看视频：</b>视频带字幕时，会自动多一行另一种语言。
+          </p>
+          <p>
+            <b>读文件：</b>PDF、EPUB 电子书和字幕文件，在「阅读书架 → 添加文章」里打开。
           </p>
         </Section>
-        <Section title="04　离线与远程的区别">
-          <p>
-            无需账号或本地模型。内置 ECDICT
-            词典、词频高亮、有限的双语短语和同义表达规则。开放式改写、完整句法解释、写作批改、语音评估需要你自己的远程服务。语音使用系统提供的音色，默认不自动出声。录音只有再次确认才会发送。
-          </p>
-          <p>
-            自动改写默认关闭，启用后会发送合适的正文片段、学习偏好及复习词。不要在私人邮件、支付或内部业务页面启用。排除列表优先于全局开关。
-          </p>
-          <button class="subtle" onClick={() => go('settings/models')}>
-            了解远程模型 <ArrowRight size={15} />
-          </button>
+        <Section title="快捷键">
+          <div class="shortcuts">
+            {keys
+              .filter((command) => command.shortcut)
+              .map((command) => (
+                <p>
+                  <kbd>{command.shortcut}</kbd> {command.description || '打开织读'}
+                </p>
+              ))}
+            <p>
+              <kbd>Ctrl</kbd> <kbd>K</kbd> 在学习中心里搜索页面、表达、文章和词典
+            </p>
+            <p>
+              <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>W</kbd> 在输入框里，把中文译成英语
+            </p>
+            <p>
+              <kbd>Esc</kbd> 收起网页上的浮窗，停止朗读
+            </p>
+            <p>
+              阅读器：<kbd>←</kbd> <kbd>→</kbd> 换段，<kbd>P</kbd> 伴读，<kbd>O</kbd> 原文，<kbd>D</kbd>{' '}
+              对照，
+              <kbd>N</kbd> 记笔记
+            </p>
+            <p>
+              复习：<kbd>空格</kbd> 看答案，<kbd>1</kbd>–<kbd>4</kbd> 评分，<kbd>Z</kbd> 撤销，<kbd>S</kbd>{' '}
+              稍后，
+              <kbd>P</kbd> 发音
+            </p>
+          </div>
+          <p class="muted">全局快捷键和别的软件冲突时，可在浏览器的「扩展程序 → 键盘快捷键」里修改。</p>
         </Section>
-        <Section title="织读 Readweave · 0.1">
+        <Section title="复习怎么安排">
           <p>
-            本地数据可导出、迁移和删除。内置词典为 ECDICT
-            的筛选与索引版本，部分语境解释来自人工规则。第三方许可随扩展安装包提供。
+            收藏的表达会按 FSRS 记忆模型安排下次出现：记得越牢，间隔越长。评分按钮上写着各自会隔多久再见。
           </p>
+          <p class="muted">成长页里的「读到多少词」按屏幕上出现过的内容统计，不等于读懂，也不是考试成绩。</p>
+        </Section>
+        <Section
+          title="离线和联网"
+          action={
+            <button class="link" onClick={() => go('settings/models')}>
+              连接远程模型 <ArrowRight size={15} />
+            </button>
+          }
+        >
+          <p>
+            词组改写、整句翻译引擎、查词和复习都在本机完成，不用注册。更自然的整段改写、讲解和批改需要连接 AI
+            服务。
+          </p>
+          <p>
+            自动发送正文默认关闭。打开后，会把合适的段落、学习偏好和待复习的词发给你配置的服务。邮箱、聊天、银行和医疗类网站始终不发送。公司内部网站请自己加到「只在本机改写」名单里。
+          </p>
+        </Section>
+        <Section title={`关于织读 ${chrome.runtime.getManifest().version}`}>
+          <p>词典来自 ECDICT，正文字体为 Literata 和思源宋体。学习记录存在本机，可以随时导出或删除。</p>
           <a href="THIRD-PARTY-NOTICES.txt" target="_blank" rel="noreferrer">
-            第三方许可说明
+            第三方许可
           </a>
         </Section>
       </div>
     </>
   )
 }
-function Center({ route }: { route: string }) {
+/** Opened from a page in another language. Browsers only start this download from a click on our own page. */
+function PackPage({ from }: { from: string }) {
+  const { snap, go } = useStore()
+  const name = tongueName(from)
+  return (
+    <main class="pack-page stack">
+      <PageTitle title={`让${name}网页变成英语`} />
+      <p>翻译由 Chrome 自带的引擎完成，文字不会发出去。每种语言只需要下载一次。</p>
+      <Pack from={from} title={name + '翻译'} />
+      {snap.engine !== 'available' && snap.engine !== 'unavailable' && (
+        <Pack from="zh" title="中文和英语互译" about="看中文释义和中英混排要用到，约 100 MB。" />
+      )}
+      <p class="muted">下载好以后，回到刚才的网页就行。</p>
+      <div>
+        <button class="link" onClick={() => go('settings/reading')}>
+          其他语言怎么显示 <ArrowRight size={15} />
+        </button>
+      </div>
+    </main>
+  )
+}
+function Center({ route, search }: { route: string; search: () => void }) {
   const { snap, go } = useStore()
   const [page, part] = route.split('/')
   const { data } = snap
-  const [menu, setMenu] = useState(false)
+  const [menu, setMenu] = useState(false),
+    [wide, setWide] = useState(localStorage.getItem('more') === 'open')
+  const inside = more.some(([key]) => key === page)
   const due = dueCards(data).length
-  const remote =
-    data.profile.remotePages &&
-    snap.config.providers.some((provider) => provider.enabled && provider.tasks.includes('rewrite')) &&
-    !data.profile.privateMode
-  const label = [...navigation, ...utility].find(([key]) => key === page)?.[1] || '校准起点'
-  function nav(items: readonly ((typeof navigation)[number] | (typeof utility)[number])[]) {
+  if (page === 'welcome') return <Welcome key={route} start={Number(part) || 0} />
+  if (page === 'pack') return <PackPage from={part || 'ja'} />
+  const label =
+    [...navigation, ...more].find(([key]) => key === page)?.[1] ||
+    (page === 'drill' ? '每天三分钟' : '校准起点')
+  function nav(items: readonly ((typeof navigation)[number] | (typeof more)[number])[]) {
     return items.map(([key, name, Icon]) => (
       <button
         key={key}
@@ -120,10 +237,10 @@ function Center({ route }: { route: string }) {
         aria-current={key === page ? 'page' : undefined}
         onClick={() => {
           setMenu(false)
-          go(key)
+          go(key === 'reader' ? 'reader/shelf' : key)
         }}
       >
-        <Icon size={18} strokeWidth={1.8} />
+        <Icon size={17} strokeWidth={1.8} />
         <span>{name}</span>
         {key === 'review' && due > 0 && <b>{due}</b>}
       </button>
@@ -131,39 +248,47 @@ function Center({ route }: { route: string }) {
   }
   return (
     <div class="shell">
-      <button class="mobile-head" onClick={() => setMenu(!menu)}>
+      <button class="mobile-head" aria-label="打开菜单" onClick={() => setMenu(!menu)}>
         <Menu size={20} />
         <Brand />
         <span>{label}</span>
       </button>
       {menu && <div class="menu-shade" onClick={() => setMenu(false)} />}
       <aside class={'sidebar ' + (menu ? 'open' : '')}>
-        <button class="home-logo" onClick={() => go('home')}>
+        <button class="home-logo" aria-label="回到今天" onClick={() => go('home')}>
           <Brand />
         </button>
+        <button
+          class="search-open"
+          onClick={() => {
+            setMenu(false)
+            search()
+          }}
+        >
+          <Search size={15} />
+          搜索 <kbd>{/Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
+        </button>
         <nav>{nav(navigation)}</nav>
-        <div class="side-bottom">
-          <nav>{nav(utility)}</nav>
-          <button class="profile-card" onClick={() => go('settings')}>
-            <div class="avatar">
-              <Leaf size={19} />
-            </div>
-            <div>
-              <b>{data.profile.initialized ? levels[data.profile.level] : '我的学习档案'}</b>
-              <small>
-                {data.profile.privateMode ? '隐私模式' : remote ? '已开启云端改写' : '本机存储 · 离线优先'}
-              </small>
-            </div>
-            <ChevronRight size={14} />
+        <nav class="more-nav">
+          <button
+            aria-expanded={wide || inside}
+            onClick={() => {
+              localStorage.setItem('more', wide ? '' : 'open')
+              setWide(!wide)
+            }}
+          >
+            <ChevronDown size={17} strokeWidth={1.8} class={wide || inside ? 'turned' : ''} />
+            <span>更多</span>
           </button>
-        </div>
+          {(wide || inside) && nav(more)}
+        </nav>
       </aside>
       <main class="main">
-        <div class="content" key={route}>
+        <div class="content" key={page === 'settings' ? page : route}>
           {data.profile.privateMode && (
             <div class="privacy-banner">
               <LockKeyhole size={15} />
-              隐私模式 · 学习记录和远程服务已暂停
+              隐私模式已打开：不记录学习，也不联网。
               <button class="link" onClick={() => go('settings/privacy')}>
                 管理
               </button>
@@ -171,6 +296,8 @@ function Center({ route }: { route: string }) {
           )}
           {page === 'home' ? (
             <Dashboard />
+          ) : page === 'drill' ? (
+            <Drill />
           ) : page === 'reader' ? (
             <Reader detail={part} />
           ) : page === 'study' ? (
@@ -199,10 +326,14 @@ function App() {
   const [snap, setSnap] = useState<Snapshot>(),
     [route, setRoute] = useState(currentRoute()),
     [toast, setToast] = useState(''),
-    [error, setError] = useState('')
+    [error, setError] = useState(''),
+    [palette, setPalette] = useState(false),
+    [word, setWord] = useState<string>(),
+    [question, setQuestion] = useState<Question & { answer: (yes: boolean) => void }>()
   const timer = useRef(0),
     generation = useRef(0)
   const tab = Number(new URLSearchParams(location.search).get('tab')) || undefined
+  const popupTab = useRef<number>()
   const notice = useCallback((text: string) => {
     setToast(text)
     clearTimeout(timer.current)
@@ -211,8 +342,14 @@ function App() {
   const refresh = useCallback(async () => {
     const ticket = ++generation.current
     try {
-      const next = await getSnapshot(tab)
+      if (view === 'popup' && popupTab.current === undefined) {
+        const [active] = await chrome.tabs.query({ currentWindow: true, active: true })
+        if (active?.id === undefined) throw Error('没有找到当前标签页，请重新打开织读')
+        popupTab.current = active.id
+      }
+      const next = await getSnapshot(popupTab.current ?? tab, view === 'popup')
       if (ticket === generation.current) {
+        applyTheme(next.data.profile.theme)
         setSnap(next)
         setError('')
       }
@@ -227,28 +364,37 @@ function App() {
     void refresh()
     const routeChange = () => {
       speaker.stop()
-      setRoute(currentRoute())
-      window.scrollTo(0, 0)
+      setRoute((previous) => {
+        // Moving between settings panels keeps the page where it is.
+        if (previous.split('/')[0] !== 'settings' || !currentRoute().startsWith('settings'))
+          window.scrollTo(0, 0)
+        return currentRoute()
+      })
       void refresh()
     }
     let next = 0
-    const updated = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (
-        (area === 'local' && ('data' in changes || 'config' in changes)) ||
-        (area === 'session' && view === 'side')
-      ) {
+    const updated = (_: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' || (area === 'session' && view === 'side')) {
         clearTimeout(next)
         next = window.setTimeout(() => void refresh(), 180)
       }
     }
     const focus = () => void refresh()
+    const key = (event: KeyboardEvent) => {
+      if (view === 'center' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        if (!document.querySelector('.dialog')) setPalette(true)
+      }
+    }
     window.addEventListener('hashchange', routeChange)
     window.addEventListener('focus', focus)
+    window.addEventListener('keydown', key)
     chrome.storage.onChanged.addListener(updated)
     if (view === 'side') chrome.tabs.onActivated.addListener(focus)
     return () => {
       window.removeEventListener('hashchange', routeChange)
       window.removeEventListener('focus', focus)
+      window.removeEventListener('keydown', key)
       chrome.storage.onChanged.removeListener(updated)
       if (view === 'side') chrome.tabs.onActivated.removeListener(focus)
       clearTimeout(next)
@@ -266,7 +412,7 @@ function App() {
             </button>
           </>
         ) : (
-          <p>正在打开本机学习库…</p>
+          <p class="muted">正在打开…</p>
         )}
       </div>
     )
@@ -291,11 +437,36 @@ function App() {
         .catch((error) => notice(speakableError(error)))
   }
   const profile = async (patch: Partial<Profile>) => {
-    await run(request('profile', { patch }), '偏好已保存')
+    await run(request('profile', { patch }), '已保存')
   }
+  const confirm = (question: Question) =>
+    new Promise<boolean>((resolve) =>
+      setQuestion({
+        ...question,
+        answer: (yes) => {
+          setQuestion(undefined)
+          resolve(yes)
+        },
+      }),
+    )
   return (
-    <Store.Provider value={{ snap, refresh, notice, go, run, profile }}>
-      {view === 'popup' ? <Popup /> : view === 'side' ? <Side /> : <Center route={route} />}
+    <Store.Provider
+      value={{ snap, refresh, notice, go, run, profile, confirm, openLookup: (word = '') => setWord(word) }}
+    >
+      {view === 'popup' ? (
+        <Popup />
+      ) : view === 'side' ? (
+        <Side />
+      ) : (
+        <Center route={route} search={() => setPalette(true)} />
+      )}
+      {palette && <Palette close={() => setPalette(false)} />}
+      {word !== undefined && (
+        <Dialog title="词典" onClose={() => setWord(undefined)}>
+          <Lookup initial={word} />
+        </Dialog>
+      )}
+      {question && <Confirm question={question} answer={question.answer} />}
       {toast && (
         <div class="toast" role="status">
           <span>{toast}</span>

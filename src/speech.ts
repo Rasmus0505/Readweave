@@ -9,7 +9,9 @@ export function voices(remote = false) {
 }
 export function segments(text: string) {
   return sentences(text)
-    .flatMap((sentence) => sentence.match(/[A-Za-z][A-Za-z0-9'’\-,.;:!? ]*/g) || [])
+    .flatMap(
+      (sentence) => sentence.match(/[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-z0-9À-ÖØ-öø-ÿ'’"“”()\-–—,.;:!?%&/ ]*/g) || [],
+    )
     .map((segment) => segment.trim())
     .filter(Boolean)
 }

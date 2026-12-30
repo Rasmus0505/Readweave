@@ -12,3 +12,4 @@ test-results/
 Thumbs.db
 /宣传视频/
 .env.*
+.wrangler/

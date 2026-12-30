@@ -35,7 +35,7 @@ await writeFile(
     .join('\n'),
 )
 const processFF = spawn(
-  firefox.executablePath(),
+  process.env.FIREFOX_PATH || firefox.executablePath(),
   ['-headless', '-no-remote', '-profile', profile, '--remote-debugging-port', '0', 'about:blank'],
   { windowsHide: true },
 )
@@ -92,31 +92,49 @@ try {
     if (result.type === 'exception') throw Error(result.exceptionDetails.text)
     return result.result.value
   }
-  const origin = `moz-extension://${uuid}`
-  await command('browsingContext.navigate', { context, url: origin + '/center.html', wait: 'complete' })
-  await sleep(900)
-  const title = await evaluate('document.body.innerText')
-  if (!title.includes('今天的阅读')) console.log(title.slice(0, 500))
-  assert.match(title, /今天的阅读/)
+  // Release builds refuse to be sent to an extension page, so the welcome tab the extension opens is reused.
+  async function welcome(uuid) {
+    const origin = `moz-extension://${uuid}/`
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const { contexts } = await command('browsingContext.getTree')
+      const found = contexts.find((item) => item.url.startsWith(origin))
+      if (found) return found.context
+      await sleep(150)
+    }
+    throw Error('Firefox did not open the welcome page')
+  }
+  const main = await welcome(uuid)
+  async function untilMain(expression, label) {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (await evaluate(expression, main)) return
+      await sleep(125)
+    }
+    throw Error(
+      `Firefox timeout: ${label}: ${(await evaluate('document.body.innerText', main)).slice(0, 600)}`,
+    )
+  }
+  await evaluate(`location.hash = 'home'`, main)
+  await sleep(700)
+  const title = await evaluate('document.body.innerText', main)
+  assert.match(title, /每天三分钟/, title.slice(0, 500))
   console.log('PASS Firefox background, extension storage and learning center')
-  await evaluate(`document.querySelector('.hero button').click()`)
+  await evaluate(`location.hash = 'reader/sample'`, main)
   await sleep(1000)
-  assert.match(await evaluate('document.body.innerText'), /free refills/)
-  assert.ok(await evaluate('document.querySelectorAll(".word-mark").length>0'))
-  await evaluate('document.querySelector(".word-mark").click()')
-  await sleep(500)
-  assert.match(await evaluate('document.body.innerText'), /加入复习/)
-  await evaluate('document.querySelector(".word-card .primary").click()')
+  assert.match(await evaluate('document.body.innerText', main), /free refills/)
+  await untilMain('document.querySelectorAll(".word-mark").length>0', 'marked words')
+  await evaluate('document.querySelector(".word-mark").click()', main)
+  await untilMain('!!document.querySelector(".word-card .primary")', 'word card')
+  await evaluate('document.querySelector(".word-card .primary").click()', main)
   await sleep(550)
   assert.ok(
     await evaluate(
-      'browser.storage.local.get("data").then(result=>Object.values(result.data.cards).some(card=>card.saved))',
+      'browser.storage.local.get(null).then(all=>Object.entries(all).some(([key,cards])=>key.startsWith("cards:")&&Object.values(cards).some(card=>card.saved)))',
+      main,
     ),
   )
   console.log('PASS Firefox reading, offline lookup and save')
-  const capture = await command('browsingContext.captureScreenshot', { context })
+  const capture = await command('browsingContext.captureScreenshot', { context: main })
   await writeFile('.cache/proof/firefox.png', Buffer.from(capture.data, 'base64'))
-  await command('browsingContext.navigate', { context, url: 'about:blank', wait: 'complete' })
   const variant = await mkdtemp(resolve('.cache/ff-fixture-'))
   await cp(root, variant, { recursive: true })
   assert.equal(manifest.host_permissions, undefined)
@@ -126,12 +144,7 @@ try {
   await writeFile(`${variant}/manifest.json`, JSON.stringify(manifest))
   const temporary = await command('webExtension.install', { extensionData: { type: 'path', path: variant } })
   assert.equal(temporary.extension, fixtureId)
-  const control = context
-  await command('browsingContext.navigate', {
-    context: control,
-    url: `moz-extension://${fixtureUuid}/center.html`,
-    wait: 'complete',
-  })
+  const control = await welcome(fixtureUuid)
   fixture.listen(0, '127.0.0.1')
   await once(fixture, 'listening')
   const url = `http://127.0.0.1:${fixture.address().port}/`
@@ -191,7 +204,7 @@ try {
   await until(
     () =>
       evaluate(
-        `browser.storage.local.get('data').then(({data})=>!!data?.cards['w:delay|交通延误']?.lookups)`,
+        `browser.storage.local.get(null).then(all=>Object.entries(all).some(([key,cards])=>key.startsWith('cards:')&&cards['w:delay|交通延误']?.lookups))`,
         control,
       ),
     'lookup history',
@@ -202,7 +215,7 @@ try {
   await until(
     () =>
       evaluate(
-        `browser.storage.local.get('data').then(({data})=>!!data?.cards['w:delay|交通延误']?.saved)`,
+        `browser.storage.local.get(null).then(all=>Object.entries(all).some(([key,cards])=>key.startsWith('cards:')&&cards['w:delay|交通延误']?.saved))`,
         control,
       ),
     'webpage save',
@@ -215,6 +228,58 @@ try {
   console.log(
     'PASS Firefox loopback-only test variant: webpage, rewrite, hover, click, save and original DOM restoration',
   )
+  assert.ok(
+    await evaluate(
+      `browser.runtime.sendMessage({type:'profile',patch:{originalOnly:true}}).then(reply=>reply.ok)`,
+      control,
+    ),
+  )
+  await scope('page')
+  await until(
+    () =>
+      evaluate(
+        `browser.tabs.sendMessage(${tabId},{readweave:'state'}).then(reply=>reply.markers>0)`,
+        control,
+      ),
+    'original-only markers',
+  )
+  assert.ok(
+    (await web('document.querySelector("article").innerHTML')) === original,
+    'original-only mode should leave the body intact',
+  )
+  assert.ok(
+    await web(`Array.from(CSS.highlights.values()).some(highlight=>highlight.size>0)`),
+    'native ranges were registered',
+  )
+  await writeFile(
+    '.cache/proof/firefox-original.png',
+    Buffer.from((await command('browsingContext.captureScreenshot', { context: target })).data, 'base64'),
+  )
+  const coffee = JSON.parse(
+    await web(`(() => {
+    const text = document.querySelector('#coffee').firstChild
+    const range = document.createRange()
+    range.setStart(text, text.data.indexOf('免费续杯'))
+    range.setEnd(text, text.data.indexOf('免费续杯') + 4)
+    const box = range.getBoundingClientRect()
+    return JSON.stringify({x:Math.round(box.x+box.width/2),y:Math.round(box.y+box.height/2)})
+  })()`),
+  )
+  await pointer([{ type: 'pointerMove', x: coffee.x, y: coffee.y, duration: 100 }])
+  await until(
+    () => overlay(`root?.querySelector('h3')?.textContent.includes('free refills')`),
+    'Chinese to English hover without modifying the DOM',
+  )
+  await scope('off')
+  assert.equal(await web('document.querySelector("article").innerHTML'), original)
+  assert.equal(await web('CSS.highlights.size'), 0)
+  assert.equal(
+    await web(
+      `Array.from(document.querySelectorAll('style')).some(style=>style.textContent.includes('::highlight(readweave-'))`,
+    ),
+    false,
+  )
+  console.log('PASS Firefox original-only mode: intact article, native highlights and Chinese hover')
   await command('webExtension.uninstall', { extension: fixtureId })
   await command('webExtension.uninstall', { extension: id })
   await command('session.end')

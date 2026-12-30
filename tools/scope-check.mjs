@@ -1,24 +1,10 @@
-import { chromium } from 'playwright'
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { closeWelcome, launch } from './launch.mjs'
 
-await mkdir('.cache', { recursive: true })
-const folder = await mkdtemp(resolve('.cache/scope-check-'))
-await cp('dist/chromium', folder, { recursive: true })
-const manifestPath = folder + '/manifest.json'
-const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-assert.equal(manifest.host_permissions, undefined)
-manifest.host_permissions = ['https://*.example.invalid/*']
-await writeFile(manifestPath, JSON.stringify(manifest))
-const context = await chromium.launchPersistentContext('', {
-  channel: 'chromium',
-  headless: true,
-  args: ['--disable-extensions-except=' + folder, '--load-extension=' + folder],
-})
+const { ctx: context, worker } = await launch({ hosts: ['https://*.example.invalid/*'] })
 try {
-  const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'))
+  await closeWelcome(context)
   await context.route('https://*.example.invalid/**', (route) =>
     route.fulfill({
       contentType: 'text/html; charset=utf-8',
@@ -44,11 +30,19 @@ try {
   const scope = async (value) => rpc('scope', { scope: value, tabId, site: new URL(page.url()).hostname })
   const expectOn = async (target, active) => {
     await sleep(420)
-    assert.equal(
-      await target.locator('rw-assistant').count(),
-      active ? 1 : 0,
-      target.url() + ' active=' + active,
-    )
+    const url = target.url()
+    // A page that is switched off may keep the switch itself, so the state decides, not the overlay.
+    const id = await target
+      .evaluate(() => (document.title = 'Reading ' + Math.random()))
+      .then((title) =>
+        worker.evaluate(
+          async (title) => (await chrome.tabs.query({})).find((tab) => tab.title === title)?.id,
+          title,
+        ),
+      )
+    const { info } = await rpc('snapshot', { tabId: id })
+    assert.equal(info.active, active, url + ' active=' + active)
+    if (!active) assert.equal(await target.locator('[data-rw-part]').count(), 0)
   }
   await expectOn(page, false)
   await scope('tab')
@@ -78,6 +72,12 @@ try {
   await scope('off')
   await page.reload()
   await expectOn(page, false)
+  await rpc('profile', { patch: { excluded: [] } })
+  await second.reload()
+  await expectOn(second, true)
+  await rpc('everywhere', { on: false })
+  await expectOn(second, false)
+  assert.equal(await page.locator('rw-assistant').count(), 0)
   console.log('PASS tab, site, global, manual off, and exclusion across two fixture domains')
   const provider = {
     id: 'one',
@@ -148,24 +148,44 @@ try {
     'This is a quotation.',
     'Contact person@example.org for details.',
   ]
-  await rpc('lines', { lines: input, protectedLines: [2] })
+  await rpc('lines', { lines: input, stage: 'better' })
   assert.equal(await worker.evaluate(() => calls.length), 0)
   await rpc('profile', { patch: { remotePages: true } })
-  const lines = await rpc('lines', { lines: input, protectedLines: [2] })
-  assert.equal(lines[0].text, 'I like reading by the river.')
-  assert.deepEqual(
-    lines.slice(1).map((line) => line.text),
-    input.slice(1),
+  await rpc('profile', { patch: { originalOnly: true } })
+  await scope('page')
+  await page.bringToFront()
+  await page.waitForSelector('rw-assistant')
+  await page.waitForFunction(async () => document.readyState === 'complete')
+  for (let attempt = 0; attempt < 40; attempt++) {
+    if ((await rpc('snapshot', { tabId })).info.count > 0) break
+    await sleep(100)
+  }
+  assert.ok((await rpc('snapshot', { tabId })).info.count > 0)
+  assert.equal(await worker.evaluate(() => calls.length), 0)
+  assert.equal(await page.locator('article p').nth(1).textContent(), '这家咖啡店周末提供免费续杯。')
+  await scope('off')
+  await rpc('profile', { patch: { originalOnly: false } })
+  console.log(
+    'PASS original-only website mode blocks automatic remote rewriting even with providers configured',
   )
+  const lines = await rpc('lines', { lines: input, stage: 'better' })
+  assert.equal(lines[0].text, 'I like reading by the river.')
+  // The reply dropped the figure, so that line keeps the local version with the figure in it.
+  assert.match(lines[1].text, /20500/)
+  assert.match(lines[3].text, /person@example\.org/)
   const calls = await worker.evaluate(() => globalThis.calls)
   assert.deepEqual(
     calls.map((call) => call.host),
     ['one.example.invalid', 'two.example.invalid'],
   )
   const body = JSON.parse(calls[0].body.messages[1].content)
-  assert.deepEqual(body.items, [{ index: 0, source: input[0] }])
+  assert.deepEqual(
+    body.items.map((item) => item.source),
+    input.slice(0, 3),
+    'the line with an address never leaves the device',
+  )
   assert.ok(!JSON.stringify(body).includes('fixture-only'))
-  await rpc('lines', { lines: input, protectedLines: [2] })
+  await rpc('lines', { lines: input, stage: 'better' })
   assert.equal(await worker.evaluate(() => calls.length), 2)
   await rpc('coach', { text: 'Please help me with this word.' })
   const snap = await rpc('snapshot', { tabId })
@@ -176,7 +196,7 @@ try {
   })
   const fallback = await rpc('lines', { lines: ['这家咖啡店周末提供免费续杯。'] })
   assert.match(fallback[0].text, /free refills/)
-  assert.match(fallback[0].notice, /回退离线/)
+  assert.match(fallback[0].notice, /先用本机改写/)
   console.log(
     'PASS simulated remote requests: explicit consent, filtering, failure routing, caching, usage, chat and offline fallback',
   )
@@ -204,6 +224,40 @@ try {
   console.log(
     'PASS sensitive corrections and glosses rejected before writes; ordinary personal correction preserved',
   )
+  await rpc('profile', { patch: { remotePages: true } })
+  await worker.evaluate(() => {
+    globalThis.failBoth = false
+    globalThis.started = new Promise((resolve) => {
+      globalThis.pauseNext = resolve
+    })
+  })
+  await page.bringToFront()
+  const originalArticle = await page.locator('article').innerHTML()
+  await scope('page')
+  assert.equal(
+    await Promise.race([worker.evaluate(() => globalThis.started), sleep(4000, 'timeout', { ref: false })]),
+    'one.example.invalid',
+  )
+  // The word list has already changed the page while the service is still thinking.
+  await page.waitForFunction(
+    (before) => document.querySelector('article').innerHTML !== before,
+    originalArticle,
+  )
+  await sleep(5000)
+  const read = await page.locator('article').innerText()
+  await worker.evaluate(() => {
+    const items = [
+      { index: 0, text: 'The meeting was postponed until Friday.' },
+      { index: 1, text: 'This coffee shop offers free refills on weekends.' },
+    ]
+    const content = JSON.stringify({ items })
+    globalThis.release(Response.json({ choices: [{ message: { content } }] }))
+  })
+  await sleep(900)
+  assert.equal(await page.locator('article').innerText(), read)
+  await scope('off')
+  assert.equal(await page.locator('article').innerHTML(), originalArticle)
+  console.log('PASS local English first; a service that answers after five seconds changes nothing in view')
   async function interrupt(type, args, change, fail = false) {
     const count = await worker.evaluate(() => {
       globalThis.failBoth = false
@@ -241,7 +295,7 @@ try {
       count,
       `${type} must not fall back to the next service`,
     )
-    if (type === 'lines') assert.match(result.value[0].notice, /离线/)
+    if (type === 'lines') assert.match(result.value[0].notice, /本机改写/)
     else assert.match(result.error?.message, /已停止/)
   }
   await interrupt(

@@ -1,8 +1,11 @@
 import { createContext, type ComponentChildren } from 'preact'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { ArrowRight, Check, Volume2, X } from 'lucide-preact'
-import { request, speakableError, type Snapshot } from './bridge.ts'
-import { levels, type Entry, type Context, type Profile, type Voice } from './model.ts'
+import { request, requestOrigins, speakableError, stream, type Snapshot } from './bridge.ts'
+import { webDictionaries } from './dictionaries.ts'
+import { tongueName } from './tongue.ts'
+import { engineState, openPack } from './translator.ts'
+import { exams, levels, type Entry, type Context, type Profile, type Theme, type Voice } from './model.ts'
 import { Speaker } from './speech.ts'
 
 export type Actions = {
@@ -12,10 +15,23 @@ export type Actions = {
   go: (route: string) => void
   run: <Result = any>(action: Promise<Result>, message?: string) => Promise<Result | undefined>
   profile: (patch: Partial<Profile>) => Promise<void>
+  confirm: (question: Question) => Promise<boolean>
+  openLookup: (word?: string) => void
 }
+export type Question = { title: string; body: string; action: string; danger?: boolean; typed?: string }
 export const Store = createContext<Actions>(null!)
 export const useStore = () => useContext(Store)
 export const speaker = new Speaker()
+const night = window.matchMedia('(prefers-color-scheme: dark)')
+export function applyTheme(theme = (localStorage.getItem('theme') as Theme) || 'auto') {
+  // Kept outside the learning data so the first frame is already in the right colours.
+  localStorage.setItem('theme', theme)
+  document.documentElement.dataset.theme = theme === 'auto' ? (night.matches ? 'dark' : 'light') : theme
+}
+night.addEventListener('change', () => applyTheme())
+export function typingIn(target: EventTarget | null) {
+  return target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable]')
+}
 export const percent = (value: number) => `${Math.round(value * 100)}%`
 export const fmt = (value: number) => value.toLocaleString('zh-CN')
 export function when(stamp: number) {
@@ -27,33 +43,28 @@ export function when(stamp: number) {
       ? `${Math.ceil(minutes / 60)} 小时后`
       : `${Math.ceil(minutes / 1440)} 天后`
 }
-export function Brand({ mini = false }: { mini?: boolean }) {
+export function Brand() {
   return (
     <div class="brand">
-      <img src="icon128.png" width="35" height="35" alt="" />
-      {!mini && (
-        <div>
-          <b>织读</b>
-          <span>Readweave</span>
-        </div>
-      )}
+      <img src="icon128.png" width="30" height="30" alt="" />
+      <b>织读</b>
     </div>
   )
 }
 export function PageTitle({
-  caption,
   title,
+  children,
   action,
 }: {
-  caption: string
   title: string
+  children?: ComponentChildren
   action?: ComponentChildren
 }) {
   return (
     <div class="page-title spread">
       <div>
-        <div class="eyebrow">{caption}</div>
-        <h1>{title}</h1>
+        {title && <h1>{title}</h1>}
+        {children && <p>{children}</p>}
       </div>
       {action}
     </div>
@@ -92,9 +103,6 @@ export function Toggle({
 export function Empty({ title, info, action }: { title: string; info: string; action?: ComponentChildren }) {
   return (
     <div class="empty">
-      <div class="empty-mark">
-        <img width="36" height="36" src="icon128.png" alt="" />
-      </div>
       <h3>{title}</h3>
       <p>{info}</p>
       {action}
@@ -106,16 +114,14 @@ export function Section({
   description,
   children,
   action,
-  className = '',
 }: {
   title: string
   description?: string
   children: ComponentChildren
   action?: ComponentChildren
-  className?: string
 }) {
   return (
-    <section class={'card ' + className}>
+    <section class="card">
       <div class="spread card-title">
         <div>
           <h2>{title}</h2>
@@ -123,7 +129,7 @@ export function Section({
         </div>
         {action}
       </div>
-      {children}
+      <div class="card-body">{children}</div>
     </section>
   )
 }
@@ -131,48 +137,125 @@ export function Dialog({
   title,
   onClose,
   children,
+  small = false,
+  bare = false,
 }: {
   title: string
   onClose: () => void
   children: ComponentChildren
+  small?: boolean
+  bare?: boolean
 }) {
+  const box = useRef<HTMLDivElement>(null),
+    close = useRef(onClose)
+  close.current = onClose
   useLayoutEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    const reachable = () =>
+      Array.from(
+        box.current!.querySelectorAll<HTMLElement>(
+          'button:not(:disabled),input:not(:disabled),select,textarea,a[href],summary,audio',
+        ),
+      ).filter((element) => element.getClientRects().length)
+    ;(box.current!.querySelector<HTMLElement>('[data-autofocus],input,textarea') || box.current!).focus()
     function key(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
+      // Only the dialog on top answers the keyboard.
+      if (Array.from(document.querySelectorAll('.dialog')).at(-1) !== box.current) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close.current()
+      }
+      if (event.key !== 'Tab') return
+      const items = reachable(),
+        first = items[0],
+        last = items.at(-1)
+      if (!first || !last) return
+      const inside = box.current!.contains(document.activeElement)
+      if (
+        event.shiftKey &&
+        (document.activeElement === first || document.activeElement === box.current || !inside)
+      ) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && (document.activeElement === last || !inside)) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     document.addEventListener('keydown', key)
-    return () => document.removeEventListener('keydown', key)
-  }, [onClose])
+    return () => {
+      document.removeEventListener('keydown', key)
+      previous?.focus?.()
+    }
+  }, [])
   return (
     <div
-      class="scrim"
+      class={bare ? 'scrim palette' : 'scrim'}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div role="dialog" aria-modal="true" aria-label={title} class="dialog">
-        <div class="spread">
-          <h2>{title}</h2>
-          <button class="icon" onClick={onClose} aria-label="关闭">
-            <X size={19} />
-          </button>
-        </div>
+      <div
+        ref={box}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        class={'dialog' + (small ? ' small' : '')}
+      >
+        {!bare && (
+          <div class="spread">
+            <h2>{title}</h2>
+            <button class="icon" onClick={onClose} aria-label="关闭">
+              <X size={18} />
+            </button>
+          </div>
+        )}
         {children}
       </div>
     </div>
   )
 }
+export function Confirm({ question, answer }: { question: Question; answer: (yes: boolean) => void }) {
+  const [typed, setTyped] = useState('')
+  return (
+    <Dialog small title={question.title} onClose={() => answer(false)}>
+      <p>{question.body}</p>
+      {question.typed && (
+        <label>
+          输入「{question.typed}」以确认
+          <input value={typed} onInput={(event) => setTyped(event.currentTarget.value)} />
+        </label>
+      )}
+      <div class="row">
+        <button
+          data-autofocus
+          class={question.danger ? 'danger' : 'primary'}
+          disabled={!!question.typed && typed.trim() !== question.typed}
+          onClick={() => answer(true)}
+        >
+          {question.action}
+        </button>
+        <button class="outline" onClick={() => answer(false)}>
+          取消
+        </button>
+      </div>
+    </Dialog>
+  )
+}
 export function LevelPicker({ value, onPick }: { value: number; onPick: (level: number) => void }) {
   return (
-    <div class="level-picker">
+    <div class="level-picker" style={{ '--reach': `${(value / 6) * 100}%` }}>
       {levels.map((label, index) => (
         <button
+          type="button"
           key={label}
           aria-pressed={index === value}
-          title={label}
-          class={value === index ? 'selected' : ''}
+          aria-label={label}
+          class={value === index ? 'selected' : index < value ? 'passed' : ''}
           onClick={() => onPick(index)}
         >
+          <i />
           <b>{label.slice(0, 2)}</b>
           <span>{label.slice(5)}</span>
         </button>
@@ -234,7 +317,7 @@ export function RemoteAnswer({
     setAnswer('')
     setError('')
     try {
-      const result = await request(task, { text })
+      const result = await stream(task, { text }, setAnswer)
       setAnswer(result.text)
     } catch (error) {
       setError(speakableError(error))
@@ -246,9 +329,9 @@ export function RemoteAnswer({
   return (
     <div class="remote-action">
       <button class="subtle" disabled={busy || !text.trim()} onClick={send}>
-        {busy ? '正在请求远程模型…' : children}
+        {busy ? '正在回答…' : children}
       </button>
-      {!busy && !answer && !error && <small>点击将发送所选内容与学习偏好至已配置的服务。</small>}
+      {!busy && !answer && !error && <small>点击后，会把这段内容和学习偏好发给你配置的服务。</small>}
       {error && (
         <p class="warn">
           {error}{' '}
@@ -258,9 +341,9 @@ export function RemoteAnswer({
         </p>
       )}
       {answer && (
-        <div class="answer">
-          <p>{main}</p>
-          {solution && (
+        <div class={busy ? 'answer live' : 'answer'}>
+          {main}
+          {solution && !busy && (
             <details>
               <summary>参考答案</summary>
               <p>{solution}</p>
@@ -301,34 +384,54 @@ export function WordCard({
     r: '比较级',
     t: '最高级',
   }
+  const saved = card?.saved
   return (
     <div class="word-card">
       <div class="spread">
-        <div>
-          <div class="eyebrow">
-            {entry.kind} {entry.sense ? ' · ' + entry.sense : ''}
-          </div>
-          <h2 class="term">{entry.word}</h2>
-        </div>
+        <h3 class="term">{entry.word}</h3>
         <Play text={entry.word} />
       </div>
-      <div class="row small-text">
+      <div class="facts">
         {entry.phonetic && <span>/{entry.phonetic}/</span>}
-        {entry.word.toLowerCase() !== entry.lemma && <span>原形 {entry.lemma}</span>}
-        {entry.rank > 0 && <span>词频 #{entry.rank}</span>}
-      </div>
-      <div class="row tags">
+        {entry.kind !== '单词' && <span>{entry.kind}</span>}
+        {entry.sense && <span>{entry.sense}</span>}
+        {entry.word.toLowerCase() !== entry.lemma && (
+          <span>
+            原形 <b>{entry.lemma}</b>
+          </span>
+        )}
+        {entry.rank > 0 && <span>词频第 {fmt(entry.rank)}</span>}
         {entry.tags
           .split(' ')
           .filter(Boolean)
           .map((tag) => (
-            <span class="tag">{tag.toUpperCase()}</span>
+            <span>{exams[tag] || tag.toUpperCase()}</span>
           ))}
       </div>
-      <p class="pre gloss">{card?.meaning || entry.meaning || '本地词库没有收录此义。可在下方补充释义。'}</p>
-      {entry.english && <p class="pre english">{entry.english}</p>}
+      {entry.sources?.some((source) => source.text) ? (
+        entry.sources.map(({ id, name, text }) => (
+          <div class="gloss-source">
+            {entry.sources!.length > 1 && <small>{name}</small>}
+            <p class={id === 'en' ? 'pre english' : 'pre gloss'}>{text}</p>
+          </div>
+        ))
+      ) : (
+        <>
+          <p class="pre gloss">
+            {card?.meaning || entry.meaning || '本机词典没有收录这个意思，可以在「释义与笔记」里补上。'}
+          </p>
+          {entry.english && <p class="pre english muted">{entry.english}</p>}
+        </>
+      )}
+      {entry.example && <p class="example">{entry.example}</p>}
+      {(entry.roots || entry.collocations) && (
+        <div class="muted">
+          {entry.collocations && <p>{entry.collocations}</p>}
+          {entry.roots && <p>{entry.roots}</p>}
+        </div>
+      )}
       {entry.forms && (
-        <div class="forms">
+        <div class="facts">
           {entry.forms.split('/').map((item) => {
             const [kind, word] = item.split(':')
             return forms[kind] ? (
@@ -339,71 +442,103 @@ export function WordCard({
           })}
         </div>
       )}
-      {entry.roots && <p>{entry.roots}</p>}
-      {entry.collocations && <p>{entry.collocations}</p>}
-      {entry.example && <p class="example">{entry.example}</p>}
-      {context.text && (
+      {context.text && context.text !== entry.word && (
         <div class="quote">
           <div class="spread">
-            <small>所在语境</small>
+            <small>原句</small>
             <Play text={context.text} />
           </div>
-          <p>{context.text}</p>
+          <p class="english">{context.text}</p>
           {context.original && context.original !== context.text && <p class="muted">{context.original}</p>}
         </div>
       )}
-      <div class="row gap-s actions">
-        <button class="primary" onClick={() => update('save')}>
-          {card?.saved ? (
+      <div class="row gap-s">
+        <button class={saved ? 'outline' : 'primary'} disabled={saved} onClick={() => update('save')}>
+          {saved ? (
             <>
               <Check size={15} />
-              已收藏
+              已加入复习
             </>
           ) : (
             '加入复习'
           )}
         </button>
-        <button class="subtle" onClick={() => setEdit(!edit)}>
+        <button class="outline" aria-expanded={edit} onClick={() => setEdit(!edit)}>
           释义与笔记
         </button>
       </div>
       {edit && (
         <div class="stack-tight">
           <label>
-            个人释义
+            我的释义
             <textarea value={meaning} onInput={(event) => setMeaning(event.currentTarget.value)} />
           </label>
           <label>
-            记忆提示与笔记
+            笔记
             <textarea value={note} onInput={(event) => setNote(event.currentTarget.value)} />
           </label>
           <button class="primary" onClick={() => update('edit', { meaning, note })}>
-            保存纠正
+            保存
           </button>
         </div>
       )}
-      <div class="row gap-s">
-        {[
-          ['known', '已掌握'],
-          ['learn', '重点学'],
-          ['', '自动判断'],
-        ].map(([pin, label]) => (
-          <button
-            class={'choice ' + ((card?.pinned || '') === pin ? 'selected' : '')}
-            onClick={() => update('pin', { pin })}
-          >
-            {label}
-          </button>
-        ))}
+      <div class="spread">
+        <div class="segments" role="group" aria-label="掌握情况">
+          {[
+            ['known', '已掌握'],
+            ['', '自动判断'],
+            ['learn', '重点学'],
+          ].map(([pin, label]) => (
+            <button
+              aria-pressed={(card?.pinned || '') === pin}
+              class={(card?.pinned || '') === pin ? 'selected' : ''}
+              onClick={() => update('pin', { pin })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <small>{card?.reviews ? `复习过 ${card.reviews} 次` : entry.origin}</small>
       </div>
-      <small>
-        {entry.origin} · {card?.reviews ? `${card.reviews} 次回忆记录` : '尚无回忆证据'}
-      </small>
+      {snap.data.profile.webDicts.length > 0 && (
+        <div class="facts">
+          <span>网上词典</span>
+          {snap.data.profile.webDicts.map((id) => {
+            const [name, address] = webDictionaries[id]
+            return (
+              <a href={address(entry.lemma)} target="_blank" rel="noopener noreferrer">
+                {name}
+              </a>
+            )
+          })}
+        </div>
+      )}
       <RemoteAnswer task="explain" text={`词语：${entry.word}\n语境：${context.text}`}>
-        语境讲解、搭配与词源 <ArrowRight size={15} />
+        请 AI 结合原句讲解 <ArrowRight size={15} />
       </RemoteAnswer>
     </div>
   )
+}
+export type Suggestion = { word: string; meaning: string; close: boolean }
+export function useSuggestions(query: string) {
+  const [list, setList] = useState<Suggestion[]>([])
+  useEffect(() => {
+    let live = true
+    if (!query.trim()) {
+      setList([])
+      return
+    }
+    const timer = setTimeout(() => {
+      void request<Suggestion[]>('suggest', { query })
+        .then((found) => live && setList(found))
+        .catch(() => {})
+    }, 90)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [query])
+  return list
 }
 export function Lookup({
   initial = '',
@@ -419,7 +554,10 @@ export function Lookup({
     [entry, setEntry] = useState<Entry | undefined>(preset),
     [busy, setBusy] = useState(false)
   const generation = useRef(0)
+  const [typing, setTyping] = useState(false)
+  const options = useSuggestions(typing ? term : '')
   async function search(word: string) {
+    setTyping(false)
     if (!word.trim() || busy) return
     const ticket = ++generation.current
     setBusy(true)
@@ -464,19 +602,147 @@ export function Lookup({
         <input
           aria-label="查单词或短语"
           value={term}
-          placeholder="查单词或短语，如 call off"
-          onInput={(event) => setTerm(event.currentTarget.value)}
+          placeholder="英文或中文，如 call off、免费续杯"
+          onInput={(event) => {
+            setTerm(event.currentTarget.value)
+            setTyping(true)
+          }}
           maxLength={125}
         />
         <button class="primary" disabled={busy || !term.trim()}>
           查询
         </button>
       </form>
-      {entry ? (
+      {typing && options.length > 0 ? (
+        <div class="suggestions">
+          {options[0].close && <small>没有完全匹配，你要找的是不是：</small>}
+          {options.map((option) => (
+            <button
+              type="button"
+              onClick={() => {
+                setTerm(option.word)
+                void search(option.word)
+              }}
+            >
+              <b>{option.word}</b>
+              <small>{option.meaning}</small>
+            </button>
+          ))}
+        </div>
+      ) : entry ? (
         <WordCard key={entry.id} entry={entry} context={context} />
       ) : (
-        <p class="muted">本地双解词典 · 支持常用词形还原、音标和搭配。</p>
+        <p class="muted">58 万词条都在本机，不联网也能查。</p>
       )}
     </div>
+  )
+}
+
+/** Turns reading on for every page. Has to run from a click, because the browser asks for permission. */
+export function useEverywhere() {
+  const { snap, notice, refresh } = useStore()
+  const [busy, setBusy] = useState(false)
+  async function set(on: boolean) {
+    if (busy) return false
+    setBusy(true)
+    try {
+      if (on) await requestOrigins(['https://*/*', 'http://*/*'])
+      await request('everywhere', { on })
+      return true
+    } catch (error) {
+      notice(speakableError(error))
+      return false
+    } finally {
+      setBusy(false)
+      await refresh()
+    }
+  }
+  return { on: snap.controls.global, busy, set }
+}
+/** One language of the browser's own translation model, which works without sending anything out. */
+export function Pack({ from, title, about }: { from: string; title: string; about?: string }) {
+  const { snap, notice, refresh } = useStore()
+  const [share, setShare] = useState<number>(),
+    [seen, setSeen] = useState('')
+  const loading = share !== undefined
+  const main = from === 'zh'
+  const state = main ? snap.engine : seen
+  useEffect(() => {
+    if (!main) void engineState(from).then(setSeen)
+  }, [from])
+  async function download() {
+    setShare(0)
+    try {
+      await openPack(from, 'en', setShare)
+      await request('engine')
+      notice(main ? '翻译引擎准备好了，网页会多出整句英语' : `${title}准备好了，回到网页就能看到`)
+    } catch (error) {
+      notice('没有下载成功：' + speakableError(error))
+    } finally {
+      setShare(undefined)
+      if (!main) setSeen(await engineState(from))
+      await refresh()
+    }
+  }
+  return (
+    <div class="spread engine">
+      <div>
+        <strong>{title}</strong>
+        <p class="muted">
+          {state === 'available'
+            ? '已就绪。在这台电脑上翻译，文字不会发出去。'
+            : state === 'unavailable'
+              ? main
+                ? '这个浏览器没有自带翻译引擎，先用本机词组改写。电脑版 Chrome 138 以上才有。'
+                : '这个浏览器不能在本机翻译这种语言。电脑版 Chrome 138 以上支持三十多种。'
+              : loading
+                ? `正在下载 ${Math.round(share * 100)}%，完成前请不要关掉这一页。`
+                : about || '下载一次，之后在这台电脑上翻译，不联网。'}
+        </p>
+      </div>
+      {state && state !== 'available' && state !== 'unavailable' && (
+        <button class="outline" disabled={loading} onClick={download}>
+          {loading ? '下载中…' : '下载'}
+        </button>
+      )}
+    </div>
+  )
+}
+export const Engine = () => (
+  <Pack from="zh" title="整句翻译引擎" about="下载一次，约 100 MB。之后能把整句换成英语，并且不联网。" />
+)
+const common = [
+  'ja',
+  'ko',
+  'fr',
+  'de',
+  'es',
+  'ru',
+  'pt',
+  'it',
+  'ar',
+  'vi',
+  'th',
+  'id',
+  'nl',
+  'pl',
+  'tr',
+  'uk',
+]
+/** Chooses any other language and downloads what it needs. */
+export function Packs({ first = 'ja' }: { first?: string }) {
+  const [from, setFrom] = useState(first)
+  return (
+    <>
+      <label>
+        网页的语言
+        <select value={from} onChange={(event) => setFrom(event.currentTarget.value)}>
+          {[...new Set([first, ...common])].map((code) => (
+            <option value={code}>{tongueName(code)}</option>
+          ))}
+        </select>
+      </label>
+      <Pack key={from} from={from} title={tongueName(from) + '翻译'} />
+    </>
   )
 }

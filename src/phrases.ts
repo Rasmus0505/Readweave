@@ -1001,6 +1001,7 @@ export const extraChunks = `
 上个月|last month
 下个月|next month
 去年年底|at the end of last year
+消息称|reports say
 今年年初|at the beginning of this year
 今年年底|at the end of this year
 去年同期|the same period last year

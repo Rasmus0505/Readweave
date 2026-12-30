@@ -1,20 +1,5 @@
 import { useState } from 'preact/hooks'
-import {
-  ArrowRight,
-  ArrowUpRight,
-  BookMarked,
-  BookOpen,
-  Check,
-  ChevronRight,
-  CircleCheck,
-  Clock3,
-  GraduationCap,
-  Headphones,
-  Highlighter,
-  Languages,
-  Leaf,
-  NotebookPen,
-} from 'lucide-preact'
+import { ArrowRight, Check, ChevronRight, Search } from 'lucide-preact'
 import {
   dayKey,
   dayMs,
@@ -25,280 +10,247 @@ import {
   retention,
   skillNames,
   summary,
+  upcoming,
   type Skill,
 } from './model.ts'
-import { Dialog, fmt, Lookup, Meter, PageTitle, percent, Section, useStore, when } from './ui.tsx'
+import { Empty, fmt, Meter, PageTitle, percent, Section, useEverywhere, useStore, when } from './ui.tsx'
+import { DrillCard } from './drill.tsx'
+import { Cloth } from './weave.tsx'
 
-function Landscape() {
+type Bar = { label: string; value: number }
+function Bars({ bars, unit, now, name }: { bars: Bar[]; unit: string; now: number; name: string }) {
+  const [hover, setHover] = useState<number>()
+  const max = Math.max(1, ...bars.map((bar) => bar.value))
+  const total = bars.reduce((sum, bar) => sum + bar.value, 0)
+  const picked = hover === undefined ? undefined : bars[hover]
   return (
-    <svg class="landscape" aria-hidden="true" viewBox="0 0 430 270" fill="none">
-      <defs>
-        <linearGradient id="sky" x1="165" y1="0" x2="326" y2="262" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#CFE8D6" stop-opacity=".1" />
-          <stop offset="1" stop-color="#BFDCC0" />
-        </linearGradient>
-        <linearGradient id="pagepaper" x1="0" y1="0" x2="0" y2="1">
-          <stop stop-color="#fffef5" />
-          <stop offset="1" stop-color="#ecefce" />
-        </linearGradient>
-      </defs>
-      <circle cx="255" cy="135" r="124" fill="url(#sky)" />
-      <circle cx="288" cy="74" r="37" fill="#FADB8F" />
-      <path d="M85 177 Q121 125 161 132T235 118Q285 81 324 116T432 97V252H94Z" fill="#B5D4B7" />
-      <path d="M64 217Q123 162 195 173T318 153Q369 127 436 163V268H64Z" fill="#709F82" />
-      <path d="M54 242Q120 188 208 218Q283 243 360 184Q389 164 432 172V273H54Z" fill="#356F5C" />
-      <g fill="#255746">
-        <path d="M339 212l23-107 24 107Z" />
-        <path d="M313 207l18-77 19 77Z" />
-        <path d="M367 204l22-76 20 76Z" />
-        <path d="M91 217l19-73 17 73Z" />
-      </g>
-      <path d="M47 244 190 181 347 213 213 277Z" fill="#143e35" />
-      <path d="M54 215Q115 211 192 239L322 193 345 210 193 259 54 229Z" fill="#8C995C" />
-      <path d="M53 210 184 177 330 197V209L191 251 53 223Z" fill="#F9F3CE" />
-      <path d="M38 211Q104 189 155 206 170 210 191 236L205 155Q158 109 93 133Z" fill="url(#pagepaper)" />
-      <path d="M191 236Q234 197 337 198L301 124Q251 123 205 155Z" fill="#FFFFF4" />
-      <path
-        d="M49 215Q130 195 191 240Q256 202 337 202M48 220Q128 202 191 245Q256 210 337 207"
-        stroke="#C9C798"
-        stroke-width="1.8"
-      />
-      <path d="M207 155 191 236" stroke="#A3B79B" stroke-width="2" />
-      <path
-        d="M97 148Q148 135 186 163M89 158Q139 146 177 171M78 179Q128 163 173 191M75 188Q116 175 163 198M221 163Q255 140 291 143M219 171Q255 150 294 152M215 188Q246 167 303 169M213 197Q249 175 309 178"
-        stroke="#B5BEA2"
-        stroke-linecap="round"
-        stroke-width="3"
-      />
-      <path
-        d="M84 169Q119 157 152 170M244 168Q256 161 281 161"
-        stroke="#C8EA81"
-        stroke-linecap="round"
-        stroke-width="7"
-      />
-      <path d="M195 229 188 258 180 252 171 259 181 224Z" fill="#de7b57" />
-      <path
-        d="M165 128Q188 94 177 60M174 110Q140 111 142 77 171 81 174 110ZM179 91Q178 61 208 56 209 78 179 91ZM177 69Q152 63 157 35 182 41 177 69Z"
-        fill="#2c765a"
-        stroke="#2c765a"
-        stroke-width="3"
-      />
-      <path
-        d="M222 66Q228 60 236 67Q239 59 249 59M123 57Q133 56 137 64Q143 59 151 61M334 56q8-3 14 4 3-8 12-9"
-        stroke="#225847"
-        stroke-width="2.3"
-        stroke-linecap="round"
-      />
-    </svg>
+    <figure>
+      <p class="chart-value">
+        {picked
+          ? `${picked.label} · ${fmt(picked.value)} ${unit}`
+          : `合计 ${fmt(total)} ${unit}，最高一天 ${fmt(total ? max : 0)}`}
+      </p>
+      <div
+        class="bars"
+        role="img"
+        aria-label={`${name}：${bars.map((bar) => `${bar.label} ${bar.value}`).join('，')}`}
+        onMouseLeave={() => setHover(undefined)}
+      >
+        {bars.map((bar, index) => (
+          <div class={index === now ? 'now' : ''} onMouseEnter={() => setHover(index)}>
+            {bar.value > 0 && <i style={{ height: `${Math.max(3, (bar.value / max) * 100)}%` }} />}
+          </div>
+        ))}
+      </div>
+      <div class="bars-axis" aria-hidden="true">
+        <small>{bars[0].label}</small>
+        <small>{bars.at(-1)!.label}</small>
+      </div>
+    </figure>
   )
 }
-function Week({ field = 'english' }: { field?: 'english' | 'checks' | 'lookups' }) {
-  const { snap } = useStore()
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const stamp = Date.now() - (6 - index) * dayMs
-    const key = dayKey(stamp)
-    return {
-      key,
-      label: index === 6 ? '今天' : new Date(stamp).toLocaleDateString('zh-CN', { weekday: 'short' }),
-      value: snap.data.days[key]?.[field] || 0,
-    }
-  })
-  const max = Math.max(1, ...days.map((day) => day.value))
+const dayLabel = (stamp: number) =>
+  new Date(stamp).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
+function Everywhere() {
+  const everywhere = useEverywhere()
+  if (everywhere.on) return null
   return (
-    <div class="bars">
-      {days.map((day, index) => (
-        <div class={'bar ' + (index === 6 ? 'today' : '')} title={`${day.key} · ${day.value}`}>
-          <span>{fmt(day.value)}</span>
-          <div>
-            <i style={{ height: `${Math.max(2, (day.value / max) * 100)}%` }} />
-          </div>
-          <small>{day.label}</small>
-        </div>
-      ))}
+    <div class="callout strong">
+      <div>
+        <strong>让每个网页自动变成英语材料</strong>
+        <p>允许一次就好。之后打开中文网页，英语会自己出现。</p>
+      </div>
+      <button class="primary" disabled={everywhere.busy} onClick={() => everywhere.set(true)}>
+        允许并开启
+      </button>
     </div>
   )
 }
 export function Home() {
-  const { snap, go } = useStore(),
+  const { snap, go, openLookup } = useStore(),
     { data } = snap
   const { due, totals, saved } = summary(data),
-    today = data.days[dayKey()] || emptyDay()
-  const [lookup, setLookup] = useState(false)
-  const first = !data.profile.initialized && !totals.english && !saved.length
-  const [metric, setMetric] = useState<'english' | 'checks' | 'lookups'>('english')
+    today = data.days[dayKey()] || emptyDay(),
+    plan = nextPractice(data)
+  const first = !totals.english && !saved.length
+  const articles = [
+    ...(snap.lesson && !data.articles[snap.lesson.id] ? [{ ...snap.lesson, route: 'reader' }] : []),
+    ...Object.values(data.articles)
+      .sort((one, two) => two.savedAt - one.savedAt)
+      .map((article) => ({ ...article, route: 'reader/' + article.id })),
+  ].slice(0, 4)
+  const expressions = due.length
+    ? due.slice(0, 5)
+    : [...saved].sort((one, two) => two.updated - one.updated).slice(0, 5)
+  const left = Math.max(0, plan.quota - today.english)
   const date = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
   return (
     <>
       <PageTitle
-        caption={date}
-        title="今天的阅读"
-        action={
-          <button class="outline" onClick={() => setLookup(true)}>
-            <Languages size={17} />
-            查词典
-          </button>
+        title={
+          first
+            ? '从你本来就想读的东西开始'
+            : due.length
+              ? `有 ${due.length} 个表达等你回想`
+              : left
+                ? '今天读点什么？'
+                : '今天的量读够了'
         }
-      />
-      <div class="hero">
-        <Landscape />
-        <div class="hero-content">
-          <div class="eyebrow">
-            <Leaf size={14} /> READWEAVE · 每日阅读
-          </div>
-          <h2>
-            {first
-              ? '从你想读的内容开始'
-              : due.length
-                ? `还有 ${due.length} 个表达等你回想`
-                : '读一点你感兴趣的英语'}
-          </h2>
-          <p>
-            {first
-              ? '用一篇短文试试高亮和原句对照，或打开任意普通网页，点击浏览器里的织读图标。'
-              : due.length
-                ? '先试着想起它在原句里的意思，再换个场景用一用。'
-                : '打开网页手动开启织读。遇到新表达，悬浮看原句，点击查词，划选整句精读。'}
-          </p>
-          <div class="row">
-            <button class="primary" onClick={() => go(due.length ? 'review' : 'reader/sample')}>
-              {due.length ? '开始复习' : first ? '试读一篇' : '进入阅读器'} <ArrowRight size={17} />
-            </button>
-            <button class="link" onClick={() => go(first ? 'assessment' : 'reader')}>
-              {first ? '测一下起点' : '我的文章'} <ChevronRight size={15} />
-            </button>
-          </div>
-        </div>
-      </div>
-      <div class="metrics">
-        {[
-          [BookOpen, '今日英语接触', fmt(today.english), '词次', 'mint'],
-          [Clock3, '活跃阅读', fmt(Math.floor(today.seconds / 60)), '分钟', 'blue'],
-          [BookMarked, '已收藏表达', fmt(saved.length), '个', 'sand'],
-          [
-            CircleCheck,
-            '独立检测',
-            today.checks ? `${today.passed}/${today.checks}` : '—',
-            today.checks ? '正确' : '暂无证据',
-            'lilac',
-          ],
-        ].map(([Icon, title, value, unit, tone]: any) => (
-          <div class="metric">
-            <div class={'round ' + tone}>
-              <Icon size={19} />
-            </div>
-            <div>
-              <small>{title}</small>
-              <div>
-                <b>{value}</b>
-                <small>{unit}</small>
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-      <div class="columns">
-        <Section
-          title="近七天"
-          action={
-            <select
-              aria-label="趋势指标"
-              class="tiny"
-              value={metric}
-              onChange={(event) => setMetric(event.currentTarget.value as typeof metric)}
-            >
-              <option value="english">英语词次</option>
-              <option value="lookups">查词次数</option>
-              <option value="checks">独立检测</option>
-            </select>
-          }
-        >
-          <Week field={metric} />
-          <p class="footnote">按可见片段统计接触量，不等于已经理解或掌握。</p>
-        </Section>
-        <Section
-          title="学习起点"
-          action={
-            <button class="link" onClick={() => go('settings')}>
-              调整 <ChevronRight size={14} />
-            </button>
-          }
-        >
-          <div class="profile-summary">
-            <div class="stamp">{data.profile.initialized ? levels[data.profile.level].slice(0, 2) : '?'}</div>
-            <div>
-              <b>{data.profile.initialized ? levels[data.profile.level].slice(5) : '还没选定水平'}</b>
-              <small>{data.profile.goals.slice(0, 2).join(' · ') || '自由阅读'}</small>
-            </div>
-          </div>
-          <div class="spread">
-            <span>目标英语占比</span>
-            <b>{percent(data.profile.languageShare)}</b>
-          </div>
-          <Meter value={data.profile.languageShare} />
-          <p class="footnote">用于中文页面的改写偏好，不是能力分数。</p>
-          <button class="subtle wide" onClick={() => go('assessment')}>
-            <GraduationCap size={17} />
-            {data.profile.initialized ? '重新校准' : '选择水平或快速自测'}
-          </button>
-        </Section>
-      </div>
-      <Section
-        title="继续学习"
         action={
-          <button class="link" onClick={() => go('study')}>
-            全部表达 <ArrowUpRight size={15} />
-          </button>
+          <div class="row">
+            <button
+              class="primary"
+              onClick={() => go(due.length ? 'review' : first ? 'reader/sample' : 'reader/shelf')}
+            >
+              {due.length ? '开始复习' : first ? '试读一篇' : '去阅读'} <ArrowRight size={16} />
+            </button>
+            <button class="outline" onClick={() => openLookup()}>
+              <Search size={16} />
+              查词典
+            </button>
+          </div>
         }
       >
-        {saved.length ? (
-          <div class="list">
-            {saved
-              .sort((first, second) => second.updated - first.updated)
-              .slice(0, 4)
-              .map((card) => (
+        {date}。
+        {first
+          ? '照常打开网页就好，也可以先读一篇示例。'
+          : due.length
+            ? '先想意思，再看答案，几分钟就好。'
+            : left
+              ? `再读约 ${fmt(left)} 个英语词，就到平时的量。`
+              : '想继续也可以，记录会接着往上织。'}
+      </PageTitle>
+      <Everywhere />
+      <DrillCard />
+      <Cloth days={data.days} target={plan.quota} />
+      <div class="figures">
+        <div>
+          <small>今天读到</small>
+          <b>{fmt(today.english)}</b>
+          <span>/ {fmt(plan.quota)} 词</span>
+          <Meter value={Math.min(1, today.english / plan.quota)} />
+        </div>
+        <div>
+          <small>阅读时间</small>
+          <b>{fmt(Math.floor(today.seconds / 60))}</b>
+          <span>分钟</span>
+        </div>
+        <div>
+          <small>今天复习</small>
+          <b>{today.reviews}</b>
+          <span>{today.reviews ? `个，想起 ${today.right}` : '个'}</span>
+        </div>
+        <div>
+          <small>收藏的表达</small>
+          <b>{fmt(saved.length)}</b>
+          <span>个</span>
+        </div>
+      </div>
+      <div class="two">
+        <Section
+          title="接着读"
+          action={
+            <button class="link" onClick={() => go('reader/shelf')}>
+              书架 <ChevronRight size={14} />
+            </button>
+          }
+        >
+          {articles.length ? (
+            <div>
+              {articles.map((article) => (
+                <button class="list-row" onClick={() => go(article.route)}>
+                  <div>
+                    <strong>{article.title}</strong>
+                    <small>{article.site}</small>
+                  </div>
+                  <span class="num">{percent((article.position + 1) / article.paragraphs.length)}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <Empty
+              title="书架还是空的"
+              info="在网页上点「精读」，或者粘贴一篇文章，收藏后会出现在这里。"
+              action={
+                <div class="row">
+                  <button class="outline" onClick={() => go('reader/sample')}>
+                    读示例短文
+                  </button>
+                  <button class="link" onClick={() => go('reader/paste')}>
+                    粘贴文章
+                  </button>
+                </div>
+              }
+            />
+          )}
+        </Section>
+        <Section
+          title={due.length ? '该回想了' : '最近收藏'}
+          action={
+            <button class="link" onClick={() => go('study')}>
+              全部 <ChevronRight size={14} />
+            </button>
+          }
+        >
+          {expressions.length ? (
+            <div>
+              {expressions.map((card) => (
                 <button class="list-row" onClick={() => go('study/' + encodeURIComponent(card.id))}>
                   <div>
                     <strong>{card.word}</strong>
-                    <small>{card.meaning.split('\n')[0]}</small>
+                    {/* The meaning stays hidden while the word is waiting to be recalled. */}
+                    <small>{due.length ? card.text || card.kind : card.meaning.split('\n')[0]}</small>
                   </div>
-                  <span>
-                    {when(card.due)} <ChevronRight size={14} />
-                  </span>
+                  <span>{card.pinned === 'known' ? '已掌握' : when(card.due)}</span>
                 </button>
               ))}
-          </div>
-        ) : (
-          <div class="quick-grid">
-            {[
-              [Highlighter, '认识网页工具', '了解查词、改写与还原', 'guide'],
-              [Headphones, '开始听说训练', '选一句话听辨、跟读', 'listen'],
-              [NotebookPen, '导入已有词库', '支持表格和记忆卡片', 'settings/data'],
-            ].map(([Icon, title, desc, route]: any) => (
-              <button onClick={() => go(route)}>
-                <Icon size={21} />
-                <div>
-                  <b>{title}</b>
-                  <small>{desc}</small>
+            </div>
+          ) : (
+            <Empty
+              title="还没有收藏"
+              info="读的时候点一下不熟的词，选「加入复习」。已有词表也可以直接导入。"
+              action={
+                <div class="row">
+                  <button class="outline" onClick={() => go('settings/data')}>
+                    导入词表
+                  </button>
+                  <button class="link" onClick={() => go('guide')}>
+                    怎么在网页上用
+                  </button>
                 </div>
-                <ChevronRight size={16} />
-              </button>
-            ))}
-          </div>
-        )}
-      </Section>
-      {lookup && (
-        <Dialog title="离线词典" onClose={() => setLookup(false)}>
-          <Lookup />
-        </Dialog>
-      )}
+              }
+            />
+          )}
+        </Section>
+      </div>
     </>
   )
 }
+const metrics = {
+  english: ['英语', '词'],
+  seconds: ['时间', '分钟'],
+  reviews: ['复习', '次'],
+  lookups: ['查词', '次'],
+} as const
 export function Growth() {
   const { snap, go } = useStore(),
     { data } = snap
   const { days, totals, strong, saved, due } = summary(data)
-  const skillStats = Object.entries(skillNames).map(([key, label]) => {
+  const [metric, setMetric] = useState<keyof typeof metrics>('english')
+  const now = Date.now()
+  const month = Array.from({ length: 30 }, (_, index) => {
+    const stamp = now - (29 - index) * dayMs
+    const value = data.days[dayKey(stamp)]?.[metric] || 0
+    return {
+      label: index === 29 ? '今天' : dayLabel(stamp),
+      value: metric === 'seconds' ? Math.round(value / 60) : value,
+    }
+  })
+  const ahead = upcoming(data).map((value, index) => ({
+    label: index ? dayLabel(now + index * dayMs) : '今天',
+    value,
+  }))
+  const skills = Object.entries(skillNames).map(([key, label]) => {
     const pairs = saved.map((card) => card.skills[key as Skill]).filter(Boolean) as [number, number][]
     return {
       label,
@@ -306,248 +258,241 @@ export function Growth() {
       all: pairs.reduce((sum, pair) => sum + pair[1], 0),
     }
   })
+  const weakest = skills
+    .filter((item) => item.all >= 3)
+    .sort((first, second) => first.right / first.all - second.right / second.all)[0]
   const topics: Record<string, number> = {}
   for (const [, day] of days)
     for (const [key, value] of Object.entries(day.domains)) topics[key] = (topics[key] || 0) + value
-  const checks = totals.checks
-  const skills = skillStats
-    .filter((item) => item.all >= 3)
-    .sort((first, second) => first.right / first.all - second.right / second.all)
-  const today = Date.now()
-  const plan = nextPractice(data)
   const profile = data.profile,
     baseline = levelDefaults(profile.level)
   const changes = [
-    ['目标英语占比', percent(baseline.languageShare), percent(profile.languageShare)],
-    ['词频范围', fmt(baseline.lexical), fmt(profile.lexical)],
-    ['句法复杂度', percent(baseline.syntax), percent(profile.syntax)],
-    ['表达完整性', percent(baseline.span), percent(profile.span)],
-    ['辅助强度', percent(baseline.aid), percent(profile.aid)],
+    ['英语占比', percent(baseline.languageShare), percent(profile.languageShare)],
+    ['选词范围', fmt(baseline.lexical), fmt(profile.lexical)],
+    ['句子难度', percent(baseline.syntax), percent(profile.syntax)],
+    ['改写长度', percent(baseline.span), percent(profile.span)],
+    ['提示多少', percent(baseline.aid), percent(profile.aid)],
   ]
   const last = data.probes.at(-1),
     previous = data.probes.at(-2)
-  const recent = days.slice(-7).map(([, day]) => day)
-  const before = days.slice(-14, -7).map(([, day]) => day)
-  const reliance = (series: typeof recent) => {
+  const reliance = (series: (typeof days)[number][1][]) => {
     const english = series.reduce((sum, day) => sum + day.english, 0)
     return english >= 100 ? (series.reduce((sum, day) => sum + day.lookups, 0) * 100) / english : null
   }
-  const nowRate = reliance(recent),
-    priorRate = reliance(before)
+  const nowRate = reliance(days.slice(-7).map(([, day]) => day)),
+    priorRate = reliance(days.slice(-14, -7).map(([, day]) => day))
+  const reviewed = saved.filter((card) => card.reviews)
+  const memory = reviewed.length
+    ? [0, 7, 30].map(
+        (day) =>
+          reviewed.reduce((sum, card) => sum + retention(card, now + day * dayMs), 0) / reviewed.length,
+      )
+    : undefined
   return (
     <>
       <PageTitle
-        caption="PROGRESS / 学习证据"
-        title="成长记录"
+        title="成长"
         action={
           <button class="outline" onClick={() => go('assessment')}>
-            独立检测 <ArrowRight size={15} />
+            做一次阅读自测 <ArrowRight size={15} />
           </button>
         }
-      />
-      <div class="metrics">
-        {[
-          ['累计英语接触', fmt(totals.english) + ' 词次'],
-          ['活跃阅读', Math.floor(totals.seconds / 60) + ' 分钟'],
-          ['回忆较稳定', strong.length + ' 个'],
-          ['独立检测正确率', checks ? percent(totals.passed / checks) : '暂无证据'],
-        ].map(([title, value]) => (
-          <div class="metric">
-            <div>
-              <small>{title}</small>
-              <b>{value}</b>
-            </div>
-          </div>
-        ))}
+      >
+        读了多少和学会多少分开记。前者看接触量，后者只看不带提示的作答。
+      </PageTitle>
+      <div class="figures">
+        <div>
+          <small>累计读到</small>
+          <b>{fmt(totals.english)}</b>
+          <span>词</span>
+        </div>
+        <div>
+          <small>阅读时间</small>
+          <b>{fmt(Math.floor(totals.seconds / 60))}</b>
+          <span>分钟</span>
+        </div>
+        <div>
+          <small>记得比较牢</small>
+          <b>{strong.length}</b>
+          <span>/ {saved.length} 个</span>
+        </div>
+        <div>
+          <small>独立答对</small>
+          <b>{totals.checks ? percent(totals.passed / totals.checks) : '—'}</b>
+          <span>{totals.checks ? `共 ${totals.checks} 题` : '还没做过题'}</span>
+        </div>
       </div>
       <Section
-        title="阅读是否越来越独立？"
-        description="接触量和真实能力分开记录。独立检测仅计入无提示、可核对的题目，不能替代标准化英语测试。"
-      >
-        <Week />
-        <div class="row gap-l">
-          <p>查词 {totals.lookups} 次</p>
-          <p>原文核对 {data.quality.verify} 次</p>
-          <p>主动反馈没看懂 {data.quality.difficult} 次</p>
-          <p>改写问题 {data.quality.wrong} 次</p>
-          <p>英文占比 {totals.words ? percent(totals.english / totals.words) : '—'}</p>
-        </div>
-        <p class="hint">
-          {checks
-            ? `共 ${checks} 次独立作答，答对 ${totals.passed} 次。${checks < 12 ? '样本仍少，暂不判断进步趋势。' : '可在最近记录中对比不同日期的结果。'}`
-            : '还没有独立作答记录。先做不带释义的阅读理解题，建立一个可以复测的起点。'}
-        </p>
-      </Section>
-      <Section
-        title="织读怎么为你调整？"
-        description={`对比 ${levels[profile.level].slice(0, 2)} 起点和当前偏好。阅读时尽量保留眼前的文字，优先调整后续材料。`}
+        title="最近三十天"
         action={
-          <button class="link" onClick={() => go('settings')}>
-            调整起点 <ArrowRight size={15} />
-          </button>
+          <div class="segments" role="group" aria-label="看哪项记录">
+            {Object.entries(metrics).map(([key, [label]]) => (
+              <button
+                class={key === metric ? 'selected' : ''}
+                aria-pressed={key === metric}
+                onClick={() => setMetric(key as typeof metric)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         }
       >
-        <div class="preference-grid">
-          {changes.map(([label, from, to]) => (
-            <div class="spread stat-row">
-              <span>{label}</span>
-              <div class="row gap-s">
-                <small>{from}</small>
-                <ArrowRight size={14} />
-                <b>{to}</b>
-              </div>
-            </div>
-          ))}
-        </div>
-        <p class="hint">
-          你反馈了 {data.quality.easy} 次太容易、{data.quality.difficult}{' '}
-          次有点难。读得顺利时会减少提示，反复查词时会多给线索，独立答对比自评更有分量。核对原文和报告错误不降低难度。词频范围是选词用的频率排名，不是词汇量。
+        <Bars bars={month} unit={metrics[metric][1]} now={29} name="最近三十天" />
+        <p class="muted">
+          {nowRate === null
+            ? '读满 100 个英语词后，会算出每百词查几次词典。'
+            : `最近一周每读 100 个词查 ${nowRate.toFixed(1)} 次${priorRate === null ? '' : `，再往前一周是 ${priorRate.toFixed(1)} 次`}。材料变难时也会升高。`}
         </p>
+        {days.length > 0 && (
+          <details>
+            <summary>逐日数据</summary>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {['日期', '英语词', '分钟', '查词', '复习想起', '独立答对'].map((title) => (
+                      <th>{title}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {days
+                    .slice(-30)
+                    .reverse()
+                    .map(([date, day]) => (
+                      <tr>
+                        <td>{date}</td>
+                        <td>{fmt(day.english)}</td>
+                        <td>{Math.round(day.seconds / 60)}</td>
+                        <td>{day.lookups}</td>
+                        <td>{day.reviews ? `${day.right}/${day.reviews}` : '—'}</td>
+                        <td>{day.checks ? `${day.passed}/${day.checks}` : '—'}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
       </Section>
       <div class="two">
-        <Section
-          title="不看提示的短篇阅读"
-          description="仅统计八题自测。题库有限，复测可能遇到旧题；不能据此认定真实水平或因果。"
-        >
-          {last ? (
+        <Section title="接下来两周要复习的">
+          {saved.length ? (
             <>
-              <div class="spread">
-                <b>
-                  {levels[last.band]} · {last.right}/{last.total}
-                </b>
-                <small>{new Date(last.at).toLocaleDateString()}</small>
-              </div>
-              <p>
-                {previous
-                  ? `上次建议起点 ${levels[previous.band].slice(0, 2)}，两次之间接触 ${fmt(Math.max(0, last.reading - previous.reading))} 英语词次。`
-                  : '已建立第一次阅读基线，下一次检测后比较。'}
+              <Bars bars={ahead} unit="个" now={0} name="接下来两周每天到期的表达" />
+              <p class="muted">
+                {memory
+                  ? `如果从现在起不复习，平均还记得 ${percent(memory[0])}，一周后约 ${percent(memory[1])}，一个月后约 ${percent(memory[2])}。这是按记忆模型的估计。`
+                  : '复习过一次之后，这里会估计你还记得多少。'}
               </p>
+              {due.length > 0 && (
+                <button class="link" onClick={() => go('review')}>
+                  现在有 {due.length} 个可复习 <ArrowRight size={14} />
+                </button>
+              )}
             </>
           ) : (
-            <p>尚无无提示阅读基线。</p>
+            <p class="muted">收藏表达之后，这里会显示每天有多少到期。</p>
           )}
-          <p class="hint">
-            {nowRate === null
-              ? '积累至少 100 个英语词次后再估计查词依赖。'
-              : `最近 7 个有记录的日子，每百词查词 ${nowRate.toFixed(1)} 次。${priorRate === null ? '前一个周期的样本还不够。' : `此前为 ${priorRate.toFixed(1)} 次。`} 也要考虑材料难度。`}
-          </p>
         </Section>
-        <Section
-          title="下一次学习"
-          description={`优先目标：${plan.topic}${data.profile.aim ? ' · ' + data.profile.aim : ''}`}
-        >
-          <p>
-            按近期阅读量和今天的查词负荷，建议今天接触约 {fmt(plan.quota)} 英语词次。
-            {plan.focus.length
-              ? '先换语境回忆：' + plan.focus.join('、') + '。'
-              : '先选一篇感兴趣的材料，读完再复述主旨。'}
-          </p>
-          <Meter value={Math.min(1, (data.days[dayKey()]?.english || 0) / plan.quota)} />
-          <button
-            class="link"
-            onClick={() => go(plan.assessment ? 'assessment' : plan.focus.length ? 'review' : 'reader')}
-          >
-            {plan.assessment ? '做一次独立阅读自测' : plan.focus.length ? '回到复习队列' : '继续沉浸阅读'}{' '}
-            <ArrowRight size={15} />
-          </button>
-        </Section>
-      </div>
-      <div class="two">
-        <Section title="各项练习证据" description="含主动自评，不是客观能力分。">
-          {skillStats.map((item) => (
+        <Section title="各类练习">
+          {skills.map((item) => (
             <div class="skill">
               <div class="spread">
                 <span>{item.label}</span>
-                <small>{item.all ? `${item.right} / ${item.all} 次通过` : '未检测'}</small>
+                <small>{item.all ? `${item.right} / ${item.all}` : '还没练过'}</small>
               </div>
               <Meter value={item.all ? item.right / item.all : 0} />
             </div>
           ))}
-          <p class="hint">
-            {skills.length
-              ? `建议先练${skills[0].label}，再用新语境验证。`
-              : '至少完成同类练习 3 次，再判断优先练什么。'}
+          <p class="muted">
+            {weakest ? `目前${weakest.label}最弱，可以先练它。` : '同一类练满 3 次后，会指出最该练哪项。'}
+            包含你自己打的分。
           </p>
         </Section>
-        <div class="stack">
-          <Section title="阅读领域" description="按可见片段中的主题词估计。">
-            {Object.keys(topics).length ? (
-              Object.entries(topics)
-                .sort((first, second) => second[1] - first[1])
-                .map(([domain, value]) => (
-                  <div class="spread stat-row">
-                    <span>{domain}</span>
-                    <b>{fmt(value)} 词次</b>
-                  </div>
-                ))
-            ) : (
-              <p>阅读网页后，这里会显示领域分布。</p>
-            )}
-          </Section>
-          <Section title="记忆保持预测" description="基于复习记录估计，不是实测正确率。">
-            {[0, 1, 3, 7, 14].map((day) => {
-              const entries = saved.filter((card) => card.reviews)
-              const score =
-                entries.reduce((sum, card) => sum + retention(card, today + day * dayMs), 0) / entries.length
-              return (
-                <div class="spread stat-row">
-                  <span>{day ? `${day} 天后` : '当前'}</span>
-                  <b>{entries.length ? percent(score) : '—'}</b>
-                </div>
-              )
-            })}
-            <button class="link" onClick={() => go('review')}>
-              待复习 {due.length} 个 <ArrowRight size={15} />
-            </button>
-          </Section>
-        </div>
       </div>
-      {data.profile.rewards && (
-        <Section title="小里程碑" description="只根据真实记录点亮，可在偏好中关闭。">
-          <div class="row">
-            {[
-              ['第一次独立答对', totals.passed > 0],
-              ['稳定回忆 10 个表达', strong.length >= 10],
-              ['尝试三类练习', skillStats.filter((item) => item.all).length >= 3],
-            ].map(([label, done]) => (
-              <span class={done ? 'tag earned' : 'tag muted'}>
-                <Check size={14} />
-                {label}
-              </span>
+      <div class="two">
+        <Section
+          title="难度怎么变了"
+          action={
+            <button class="link" onClick={() => go('settings')}>
+              调整 <ChevronRight size={14} />
+            </button>
+          }
+        >
+          <p class="muted">
+            从{levels[profile.level].slice(0, 2)} 起点算起，跟着你的反馈和作答一点点调。你说过{' '}
+            {data.quality.easy} 次太容易、{data.quality.difficult} 次有点难。
+          </p>
+          <div>
+            {changes.map(([label, from, to]) => (
+              <div class="spread stat-row">
+                <span>{label}</span>
+                <span class="row gap-s">
+                  {from !== to && (
+                    <>
+                      <small>{from}</small>
+                      <ArrowRight size={13} />
+                    </>
+                  )}
+                  <b>{to}</b>
+                </span>
+              </div>
             ))}
           </div>
         </Section>
-      )}
-      {days.length > 0 && (
-        <Section title="最近记录">
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  {['日期', '英语接触', '查词 / 百词', '复习通过', '独立答对'].map((title) => (
-                    <th>{title}</th>
+        <div>
+          <Section title="阅读自测">
+            {last ? (
+              <>
+                <p>
+                  <b>
+                    {levels[last.band]}，答对 {last.right}/{last.total}
+                  </b>{' '}
+                  <small>{new Date(last.at).toLocaleDateString()}</small>
+                </p>
+                <p class="muted">
+                  {previous
+                    ? `上一次是 ${levels[previous.band].slice(0, 2)}，中间读了 ${fmt(Math.max(0, last.reading - previous.reading))} 个英语词。`
+                    : '过一段时间再测一次，就能前后对比。'}
+                  题库不大，只作参考。
+                </p>
+              </>
+            ) : (
+              <p class="muted">八道短题，不带提示。先测一次，以后才有得比。</p>
+            )}
+          </Section>
+          {Object.keys(topics).length > 0 && (
+            <Section title="读得最多的领域">
+              <div>
+                {Object.entries(topics)
+                  .sort((first, second) => second[1] - first[1])
+                  .map(([domain, value]) => (
+                    <div class="spread stat-row">
+                      <span>{domain}</span>
+                      <b>{fmt(value)} 词</b>
+                    </div>
                   ))}
-                </tr>
-              </thead>
-              <tbody>
-                {days
-                  .slice(-21)
-                  .reverse()
-                  .map(([date, day]) => (
-                    <tr>
-                      <td>{date}</td>
-                      <td>{day.english}</td>
-                      <td>{day.english ? ((day.lookups / day.english) * 100).toFixed(1) : '—'}</td>
-                      <td>
-                        {day.right}/{day.reviews}
-                      </td>
-                      <td>{day.checks ? `${day.passed}/${day.checks}` : '—'}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
-        </Section>
+              </div>
+            </Section>
+          )}
+        </div>
+      </div>
+      {profile.rewards && (
+        <div class="row">
+          {[
+            ['第一次独立答对', totals.passed > 0],
+            ['记牢 10 个表达', strong.length >= 10],
+            ['试过三类练习', skills.filter((item) => item.all).length >= 3],
+            ['读过 10 天', days.filter(([, day]) => day.english).length >= 10],
+          ].map(([label, done]) => (
+            <span class={done ? 'tag earned' : 'tag'}>
+              {done && <Check size={13} />}
+              {label}
+            </span>
+          ))}
+        </div>
       )}
     </>
   )

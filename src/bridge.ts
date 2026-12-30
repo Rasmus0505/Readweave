@@ -1,4 +1,4 @@
-import type { Data, Config, PageInfo, Lesson, Entry, Profile, Context } from './model.ts'
+import type { Data, Config, PageInfo, Lesson, Entry, Context } from './model.ts'
 export async function request<Result = any>(
   type: string,
   fields: Record<string, unknown> = {},
@@ -15,18 +15,43 @@ export async function request<Result = any>(
 export interface Snapshot {
   data: Data
   config: Config
+  controls: { global: boolean; sites: string[]; muted: string[] }
   info: PageInfo
   tabId?: number
   url?: string
   lesson?: Lesson
   focus?: { entry?: Entry; context: Context; selection?: string }
   privateTab: boolean
+  due: number
+  rescue?: number
   lastSync?: number
+  engine: 'available' | 'downloadable' | 'downloading' | 'unavailable'
+  /** Text on this page never leaves the device. */
+  local: boolean
 }
-export const getSnapshot = (tabId?: number) => request<Snapshot>('snapshot', { tabId })
-export const saveProfile = (patch: Partial<Profile>) => request('profile', { patch })
-export async function openPage(route: string) {
-  return request('open', { route })
+export const getSnapshot = (tabId?: number, brief = false) => request<Snapshot>('snapshot', { tabId, brief })
+export function stream(
+  type: 'explain' | 'coach' | 'practice',
+  fields: Record<string, unknown>,
+  onText: (text: string) => void,
+) {
+  return new Promise<{ text: string; provider: string }>((resolve, reject) => {
+    let port: chrome.runtime.Port
+    try {
+      port = chrome.runtime.connect({ name: 'stream' })
+    } catch {
+      reject(Error('扩展连接已断开，请刷新后再试'))
+      return
+    }
+    port.onMessage.addListener((packet) => {
+      if (packet.text) onText(packet.text)
+      if (packet.done) resolve(packet.value)
+      if (packet.error) reject(Error(packet.error))
+      if (packet.done || packet.error) port.disconnect()
+    })
+    port.onDisconnect.addListener(() => reject(Error('扩展连接已断开，请重试')))
+    port.postMessage({ type, ...fields })
+  })
 }
 export async function requestOrigins(origins: string[], categories: string[] = []) {
   if (!origins.length) return

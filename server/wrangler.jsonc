@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "readweave-service",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "QUOTA", "class_name": "Quota" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Quota"] }],
+  "vars": {
+    // claude-haiku-5-5 costs about 1/40 as much. See README.
+    "MODEL": "claude-opus-5-6",
+    // Characters sent in per day: one install, one network address, and everybody together.
+    "INSTALL_DAILY": "60000",
+    "ADDRESS_DAILY": "180000",
+    "TOTAL_DAILY": "2000000"
+  }
+}

@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
   BookmarkCheck,
+  Check,
+  ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Languages,
   Pause,
@@ -13,41 +16,45 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
 } from 'lucide-preact'
-import { getSnapshot, request, speakableError } from './bridge.ts'
+import { getSnapshot, request, speakableError, stream } from './bridge.ts'
 import {
   coachSource,
   counts,
   domainOf,
   hash,
   kinds,
+  letters,
   sensitive,
+  wordsIn,
   type Context,
   type Lesson,
   type Line,
   type Message,
+  type ReaderLook,
 } from './model.ts'
+import { lessonFile, lessonMarkdown, paragraphsOf, saveFile } from './exchange.ts'
 import { grammarHints } from './offline.ts'
-import { Dialog, Lookup, PageTitle, Play, RemoteAnswer, Section, speaker, useStore } from './ui.tsx'
+import { demo } from './sample.ts'
+import {
+  Brand,
+  Dialog,
+  Empty,
+  fmt,
+  Lookup,
+  PageTitle,
+  percent,
+  Play,
+  RemoteAnswer,
+  Section,
+  speaker,
+  typingIn,
+  useStore,
+} from './ui.tsx'
 
-const demo: Lesson = {
-  id: 'a:sample',
-  title: '雨停之前，去读一本书',
-  site: '织读原创 · 练习短文',
-  position: 0,
-  savedAt: 0,
-  notes: {},
-  paragraphs: [
-    '昨晚的天气预报说，今天会有大雨。我还是决定出门，去河边的咖啡店读书。',
-    'The match was called off owing to adverse weather conditions. For once, I had a whole afternoon to myself.',
-    '这家咖啡店周末提供免费续杯。窗边的位子上，有人正低头画着街道的轮廓。',
-    'I sat by the window and opened a book about sustainable cities. The writer asked a simple question: What would change if everyone lived within a short walk of a park?',
-    '作者从公共交通谈到空气质量，又把话题带回日常生活。原来城市可以从一扇窗户开始观察。',
-    'Outside, two children were racing paper boats along the edge of the road. A stranger stopped to help them clear a path through the leaves.',
-    'By the time the rain stopped, I had read only twelve pages. But the street I walked home along felt like a completely different place.',
-  ],
-}
+const phrase = new RegExp(`^[${letters}'’ -]+$`)
 export function SentencePanel({ context }: { context: Context }) {
   const { run, notice } = useStore(),
     [show, setShow] = useState(false),
@@ -66,7 +73,7 @@ export function SentencePanel({ context }: { context: Context }) {
         entry: { word, lemma: word, meaning, kind, sense: kind === '语法' ? meaning.slice(0, 45) : '' },
         context,
       }),
-      '已加入个人知识库',
+      '已加入复习',
     )
   }
   return (
@@ -84,21 +91,19 @@ export function SentencePanel({ context }: { context: Context }) {
           </>
         )}
       </div>
-      <div>
-        <div class="spread">
-          <h3>句子线索</h3>
-          <small>离线规则</small>
-        </div>
+      <div class="stack-tight">
+        <h3>句子结构</h3>
         {hints.length ? (
           hints.map((hint) => (
             <div class="hint">
               <div class="spread">
                 <b>
-                  {hint.term} · {hint.type}
+                  <span class="serif">{hint.term}</span> · {hint.type}
                 </b>
                 <button
                   class="icon"
-                  title="收藏语法"
+                  title="收藏这条语法"
+                  aria-label="收藏这条语法"
                   onClick={() => save(hint.term, hint.type + '：' + hint.tip, '语法')}
                 >
                   <Plus size={15} />
@@ -108,40 +113,41 @@ export function SentencePanel({ context }: { context: Context }) {
             </div>
           ))
         ) : (
-          <p class="muted">未识别出可靠的常见结构。可以查词或请求逐句讲解。</p>
+          <p class="muted">本机规则没认出常见结构。可以点词查看，或请 AI 逐句讲解。</p>
         )}
       </div>
-      <div class="row tags">
-        {Array.from(new Set(context.text.match(/[a-zA-Z]+(?:['’-][a-zA-Z]+)*/g) || []))
+      <div class="row gap-s">
+        {Array.from(new Set(wordsIn(context.text)))
           .slice(0, 42)
           .map((word) => (
-            <button class={'choice ' + (term === word ? 'selected' : '')} onClick={() => setTerm(word)}>
+            <button class={'choice serif ' + (term === word ? 'selected' : '')} onClick={() => setTerm(word)}>
               {word}
             </button>
           ))}
       </div>
       {term && <Lookup key={term} initial={term} context={context} />}
       <RemoteAnswer task="explain" text={context.text}>
-        翻译、句子成分与长难句拆解 <Sparkles size={15} />
+        <Sparkles size={15} /> 请 AI 翻译并拆解这句
       </RemoteAnswer>
       <button class="subtle" onClick={() => setShow(!show)}>
         <Bookmark size={15} />
-        记为知识点
+        整句记成知识点
       </button>
       {show && (
         <div class="stack-tight">
-          <select value={kind} onChange={(event) => setKind(event.currentTarget.value)}>
+          <select aria-label="知识类型" value={kind} onChange={(event) => setKind(event.currentTarget.value)}>
             {kinds.map((item) => (
               <option>{item}</option>
             ))}
           </select>
           <textarea
-            placeholder="写下该表达的意思或使用场合"
+            aria-label="你的理解"
+            placeholder="它是什么意思，什么时候用？"
             value={answer}
             onInput={(event) => setAnswer(event.currentTarget.value)}
           />
           <button class="primary" onClick={() => save(context.text.slice(0, 125), answer, kind)}>
-            保存到复习
+            加入复习
           </button>
         </div>
       )}
@@ -168,8 +174,8 @@ export function Side() {
   return (
     <div class="side-inner">
       <div class="spread">
-        <h2>精读侧栏</h2>
-        <button class="icon" onClick={() => go('home')} title="学习中心">
+        <Brand />
+        <button class="icon" onClick={() => go('home')} title="打开学习中心" aria-label="打开学习中心">
           <ExternalLink size={17} />
         </button>
       </div>
@@ -179,7 +185,11 @@ export function Side() {
           ['sentence', '查句'],
           ['coach', '提问'],
         ].map(([value, label]) => (
-          <button class={value === mode ? 'selected' : ''} onClick={() => setMode(value)}>
+          <button
+            aria-pressed={value === mode}
+            class={value === mode ? 'selected' : ''}
+            onClick={() => setMode(value)}
+          >
             {label}
           </button>
         ))}
@@ -189,7 +199,8 @@ export function Side() {
       ) : mode === 'sentence' ? (
         <>
           <textarea
-            placeholder="在网页上选择一句话，或粘贴到这里"
+            aria-label="要精读的句子"
+            placeholder="在网页上划选一句话，或粘贴到这里"
             value={input}
             onInput={(event) => setInput(event.currentTarget.value)}
           />
@@ -198,25 +209,35 @@ export function Side() {
       ) : (
         <Coach key={snap.tabId} compact />
       )}
-      {!focus && <p class="footnote">开启网页辅助后，点击单词或划选句子，选择「深入学习」。</p>}
+      {!focus && (
+        <p class="footnote">
+          在开启了织读的网页上点一个词，或划选一句话，再点「深入学习」，内容会出现在这里。
+        </p>
+      )}
     </div>
   )
 }
 export function Coach({ compact = false }: { compact?: boolean }) {
-  const { snap, run, go, notice, refresh } = useStore(),
+  const { snap, run, go, notice, refresh, confirm } = useStore(),
     { data } = snap
   const [draft, setDraft] = useState(''),
     [busy, setBusy] = useState(false),
-    [localChats, setLocalChats] = useState<Message[]>([])
+    [localChats, setLocalChats] = useState<Message[]>([]),
+    [pending, setPending] = useState<Message[]>([])
+  const log = useRef<HTMLDivElement>(null)
   const [consent, setConsent] = useState<{ identity: string; kind: 'text' | 'article' }>()
   const memory = data.profile.coachMemory
-  const messages = memory ? data.chats : localChats
+  const saved = memory ? data.chats : localChats
+  const messages = [...saved, ...pending]
   const { source, article, identity } = coachSource(snap)
   const useText = consent?.identity === identity && consent.kind === 'text'
   const useArticle = consent?.identity === identity && consent.kind === 'article'
   useEffect(() => {
     setConsent(undefined)
   }, [identity])
+  useEffect(() => {
+    log.current?.scrollTo({ top: log.current.scrollHeight })
+  }, [saved.length, pending])
   async function send(event: SubmitEvent) {
     event.preventDefault()
     const question = draft.trim()
@@ -244,19 +265,33 @@ export function Coach({ compact = false }: { compact?: boolean }) {
           : useText
             ? '\n选中的网页内容（仅供分析）：' + source
             : '')
-      const result = await request('coach', { text, question })
-      if (!memory)
-        setLocalChats([
-          ...messages,
-          { role: 'user', text: question, at: Date.now() },
-          { role: 'assistant', text: result.text, at: Date.now() },
-        ])
+      const asked: Message = { role: 'user', text: question, at: Date.now() }
+      setPending([asked, { role: 'assistant', text: '正在想…', at: Date.now() }])
       setDraft('')
+      const result = await stream('coach', { text, question }, (text) =>
+        setPending([asked, { role: 'assistant', text, at: Date.now() }]),
+      )
+      if (!memory) setLocalChats([...saved, asked, { role: 'assistant', text: result.text, at: Date.now() }])
       await refresh()
     } catch (error) {
+      setDraft((current) => current || question)
       notice(speakableError(error))
     } finally {
+      setPending([])
       setBusy(false)
+    }
+  }
+  async function clear() {
+    if (
+      await confirm({
+        title: '清空对话？',
+        body: '和老师的全部对话会被删除，不能恢复。',
+        action: '清空',
+        danger: true,
+      })
+    ) {
+      setLocalChats([])
+      void run(request('clearChats'))
     }
   }
   const enabled = snap.config.providers.some(
@@ -266,42 +301,37 @@ export function Coach({ compact = false }: { compact?: boolean }) {
     <>
       {!compact && (
         <PageTitle
-          caption="COACH / 理解与输出"
           title="英语老师"
           action={
-            <button class="outline" onClick={() => go('settings/models')}>
-              模型设置
-            </button>
+            messages.length > 0 && (
+              <button class="link" onClick={clear}>
+                清空对话
+              </button>
+            )
           }
-        />
+        >
+          {memory ? '记得你最近的对话和容易错的词。' : '不保存对话，关掉页面就没了。'}
+        </PageTitle>
       )}
-      <div class={'coach ' + (compact ? 'compact' : 'card')}>
-        <div class="spread">
-          <span class="tag">{memory ? '开启学习记忆' : '仅限本页'}</span>
-          {messages.length > 0 && (
-            <button
-              class="link"
-              onClick={() => {
-                if (confirm('清空老师的对话记录？')) {
-                  setLocalChats([])
-                  void run(request('clearChats'))
-                }
-              }}
-            >
-              清空对话
-            </button>
-          )}
-        </div>
+      <div class={'stack coach' + (compact ? '' : ' narrow')}>
         {!enabled && (
-          <div class="quote">
-            <b>尚未连接远程老师</b>
-            <p>这里不会模拟 AI 答案。配置远程服务后可以逐句提问、练习复述、批改写作或进行英文对话。</p>
+          <div class="hint">
+            <p>老师的回答来自你自己的模型服务，目前还没有连接。连上之后可以提问、批改复述、用英语聊天。</p>
             <button class="link" onClick={() => go('settings/models')}>
-              配置接口 <ArrowRight size={15} />
+              去连接 <ArrowRight size={14} />
             </button>
           </div>
         )}
-        {!messages.length ? (
+        {messages.length ? (
+          <div class="chat-log" ref={log} aria-live="polite">
+            {messages.slice(-24).map((item) => (
+              <div class={'message ' + item.role}>
+                <small>{item.role === 'user' ? '我' : '老师'}</small>
+                <p>{item.text}</p>
+              </div>
+            ))}
+          </div>
+        ) : (
           <div class="prompts">
             {[
               '请用简单英语和我讨论这个主题，每次只问一个问题。',
@@ -311,221 +341,278 @@ export function Coach({ compact = false }: { compact?: boolean }) {
             ].map((prompt) => (
               <button onClick={() => setDraft(prompt)}>
                 {prompt}
-                <ArrowUpRightIcon />
+                <ArrowRight size={15} />
               </button>
             ))}
           </div>
-        ) : (
-          <div class="chat-log">
-            {messages.slice(-24).map((item) => (
-              <div class={'message ' + item.role}>
-                <small>{item.role === 'user' ? '我' : '英语老师'}</small>
-                <p>{item.text}</p>
-              </div>
-            ))}
-          </div>
-        )}
-        {source && (
-          <label class="check">
-            <input
-              type="checkbox"
-              disabled={busy || useArticle}
-              checked={useText}
-              onChange={(event) =>
-                setConsent(event.currentTarget.checked ? { identity, kind: 'text' } : undefined)
-              }
-            />
-            仅本次附带所选片段：{source.slice(0, 90)}
-          </label>
-        )}
-        {snap.lesson && article && (
-          <label class="check">
-            <input
-              type="checkbox"
-              disabled={busy}
-              checked={useArticle}
-              onChange={(event) =>
-                setConsent(event.currentTarget.checked ? { identity, kind: 'article' } : undefined)
-              }
-            />
-            仅本次授权附带文章《{snap.lesson.title}》正文（最多 6000 字）
-          </label>
         )}
         <form class="stack-tight" onSubmit={send}>
           <textarea
+            aria-label="问老师"
             rows={compact ? 4 : 5}
-            placeholder="输入问题、英文造句或文章复述…"
+            placeholder="提问，或写一段英文请老师看"
             maxLength={5000}
             value={draft}
             onInput={(event) => setDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }
+            }}
           />
+          {source && (
+            <label class="check">
+              <input
+                type="checkbox"
+                disabled={busy || useArticle}
+                checked={useText}
+                onChange={(event) =>
+                  setConsent(event.currentTarget.checked ? { identity, kind: 'text' } : undefined)
+                }
+              />
+              <span>这次附上选中的内容：{source.slice(0, 90)}</span>
+            </label>
+          )}
+          {snap.lesson && article && (
+            <label class="check">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={useArticle}
+                onChange={(event) =>
+                  setConsent(event.currentTarget.checked ? { identity, kind: 'article' } : undefined)
+                }
+              />
+              <span>这次附上《{snap.lesson.title}》的正文（最多 6000 字）</span>
+            </label>
+          )}
           <div class="spread">
             <small>
-              {memory ? '发送学习偏好、易错点与最近 8 条对话' : '不保存新对话'} ·{' '}
-              {useArticle ? '包含文章正文' : useText ? '包含所选片段' : '不发送网页正文'}
+              会发送：你的问题、学习偏好{memory && '、易错的词和最近 8 条对话'}
+              {useArticle ? '、文章正文' : useText ? '、选中的内容' : ''}
             </small>
             <button class="primary" disabled={busy || !draft.trim() || !enabled}>
               <Send size={15} />
-              {busy ? '等待回答…' : '发送'}
+              {busy ? '回答中…' : '发送'}
             </button>
           </div>
         </form>
+        {compact && messages.length > 0 && (
+          <button class="link" onClick={clear}>
+            清空对话
+          </button>
+        )}
       </div>
     </>
   )
 }
-function ArrowUpRightIcon() {
-  return <ArrowRight size={15} />
+const drafts = new Map<string, Lesson>()
+const draftKey = (id: string) => 'lesson:' + id
+function draftOf(id: string) {
+  // Pasted text lives in this tab only, but survives a reload.
+  if (!drafts.has(id))
+    try {
+      const saved = sessionStorage.getItem(draftKey(id))
+      if (saved) drafts.set(id, JSON.parse(saved))
+    } catch {}
+  return drafts.get(id)
 }
-export function Reader({ detail }: { detail?: string }) {
-  const { snap, run, notice } = useStore()
-  const [custom, setCustom] = useState<Lesson>(),
-    [paste, setPaste] = useState(false)
-  const saved = Object.values(snap.data.articles).sort((first, second) => second.savedAt - first.savedAt)
+function keepDraft(lesson: Lesson, privacy: boolean) {
+  drafts.set(lesson.id, lesson)
+  if (!privacy)
+    try {
+      sessionStorage.setItem(draftKey(lesson.id), JSON.stringify(lesson))
+    } catch {}
+}
+export function Reader({ detail = '' }: { detail?: string }) {
+  const { snap, run, notice, go, confirm } = useStore()
+  const { articles } = snap.data
+  const [title, setTitle] = useState(''),
+    [passage, setPassage] = useState('')
+  const picker = useRef<HTMLInputElement>(null)
+  const shelf = ['shelf', 'paste'].includes(detail)
   const lesson =
-    custom ||
-    (detail === 'sample'
-      ? snap.data.articles[demo.id] || demo
+    detail === 'sample'
+      ? articles[demo.id] || demo
       : detail
-        ? snap.data.articles[detail]
-        : snap.lesson)
-  const [library, setLibrary] = useState(false)
-  useEffect(() => {
-    setLibrary(false)
-    setCustom(undefined)
-  }, [detail])
+        ? articles[detail] || draftOf(detail) || (snap.lesson?.id === detail ? snap.lesson : undefined)
+        : snap.lesson
+  if (lesson && !shelf) return <Reading key={lesson.id} lesson={lesson} leave={() => go('reader/shelf')} />
+  const saved = Object.values(articles).sort((first, second) => second.savedAt - first.savedAt)
+  async function open(file: File) {
+    try {
+      const loaded = await lessonFile(file)
+      setTitle(loaded.title)
+      setPassage(loaded.text)
+      if (loaded.cut) notice('这本书很长，先导入前 40 万字')
+    } catch (error) {
+      notice(speakableError(error))
+    }
+  }
   function create(event: SubmitEvent) {
     event.preventDefault()
-    const form = new FormData(event.currentTarget as HTMLFormElement)
-    const text = String(form.get('passage') || '').trim(),
-      title = String(form.get('title') || '').trim() || '我的精读文章'
-    if (!text || sensitive(text)) {
-      notice('请移除敏感信息或补充正文')
+    const text = passage.trim()
+    if (!text) return
+    const all = paragraphsOf(text)
+    const paragraphs = all.filter((line) => !sensitive(line))
+    if (!paragraphs.length) {
+      notice('这段内容像是包含账号、密码或证件号，没有打开')
       return
     }
-    const paragraphs = text
-      .split(/\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean)
     if (paragraphs.some((line) => line.length > 6000)) {
-      notice('单段超过 6000 字，请先分段')
+      notice('有一段超过 6000 字，请先分段')
       return
     }
-    setCustom({
+    const next: Lesson = {
       id: 'a:' + hash(text),
-      title,
-      site: '手动添加',
+      title: title.trim() || paragraphs[0].slice(0, 40),
+      site: '自己添加',
       paragraphs,
       notes: {},
       position: 0,
       savedAt: 0,
-    })
-    setLibrary(false)
-    setPaste(false)
+    }
+    keepDraft(next, snap.info.privacy)
+    if (all.length > paragraphs.length)
+      notice(`有 ${all.length - paragraphs.length} 段疑似含个人信息，已略过`)
+    setTitle('')
+    setPassage('')
+    go('reader/' + next.id)
   }
-  if (lesson && !library) return <Reading key={lesson.id} lesson={lesson} leave={() => setLibrary(true)} />
+  const row = (article: Lesson, route: string, note: string) => (
+    <button class="list-row grow" onClick={() => go(route)}>
+      <div>
+        <strong>{article.title}</strong>
+        <small>{note}</small>
+      </div>
+      <span>
+        {article.position > 0 && (
+          <b class="num">{percent((article.position + 1) / article.paragraphs.length)}</b>
+        )}
+        <ChevronRight size={16} />
+      </span>
+    </button>
+  )
   return (
     <>
       <PageTitle
-        caption="READER / 沉浸阅读"
         title="阅读书架"
         action={
-          <button class="primary" onClick={() => setPaste(true)}>
+          <button class="primary" onClick={() => go('reader/paste')}>
             <Plus size={16} />
-            粘贴文章
+            添加文章
           </button>
         }
-      />
-      <Section
-        title="从这里开始"
-        description="也可以在网页工具栏点书本图标，切换成纯净阅读模式。只有主动收藏的文章才会长期保留。"
       >
-        <button
-          class="list-row"
-          onClick={() => {
-            setCustom(demo)
-            setLibrary(false)
-          }}
-        >
-          <div>
-            <strong>{demo.title}</strong>
-            <small>织读原创 · 中英混合示例</small>
-          </div>
-          <span>
-            开始试读 <ArrowRight size={16} />
-          </span>
-        </button>
-        {snap.lesson && (
-          <button
-            class="list-row"
-            onClick={() => {
-              setCustom(snap.lesson)
-              setLibrary(false)
-            }}
-          >
-            <div>
-              <strong>{snap.lesson.title}</strong>
-              <small>当前网页 · 临时会话</small>
-            </div>
-            <ChevronRight size={16} />
-          </button>
-        )}
-      </Section>
-      <Section title={`收藏文章 · ${saved.length}`}>
-        {saved.length ? (
-          saved.map((article) => (
+        在网页上点「精读」，正文会在这里打开。收藏过的文章会一直留着。
+      </PageTitle>
+      {saved.length > 0 && (
+        <div>
+          {saved.map((article) => (
             <div class="spread">
+              {row(
+                article,
+                'reader/' + article.id,
+                `${article.site} · 约 ${fmt(counts(article.paragraphs.join(' ')).words)} 词${
+                  Object.values(article.notes).filter(Boolean).length
+                    ? ` · ${Object.values(article.notes).filter(Boolean).length} 条笔记`
+                    : ''
+                }`,
+              )}
               <button
-                class="list-row grow"
-                onClick={() => {
-                  setCustom(article)
-                  setLibrary(false)
-                }}
-              >
-                <div>
-                  <strong>{article.title}</strong>
-                  <small>
-                    {article.site} · 上次读到第 {article.position + 1} 段
-                  </small>
-                </div>
-                <ChevronRight size={16} />
-              </button>
-              <button
-                title="删除收藏"
+                title="删除"
+                aria-label={`删除《${article.title}》`}
                 class="icon"
-                onClick={() => {
-                  if (confirm('移除文章全文和段落笔记？'))
-                    void run(request('article', { remove: true, id: article.id }))
+                onClick={async () => {
+                  if (
+                    await confirm({
+                      title: '删除这篇文章？',
+                      body: `《${article.title}》的全文和段落笔记会一起删除。收藏的表达不受影响。`,
+                      action: '删除',
+                      danger: true,
+                    })
+                  )
+                    void run(request('article', { remove: true, id: article.id }), '已删除')
                 }}
               >
                 <Trash2 size={16} />
               </button>
             </div>
-          ))
-        ) : (
-          <p>你还没有收藏文章。阅读时点击「收藏全文」即可保留原文和进度。</p>
-        )}
+          ))}
+        </div>
+      )}
+      <Section title={saved.length ? '也可以读这些' : '从这里开始'}>
+        <div>
+          {snap.lesson && !articles[snap.lesson.id] && row(snap.lesson, 'reader', '刚才的网页，还没收藏')}
+          {!articles[demo.id] && row(demo, 'reader/sample', '织读原创，中英混排的示例短文')}
+        </div>
       </Section>
-      {paste && (
-        <Dialog title="粘贴一篇文章" onClose={() => setPaste(false)}>
+      {detail === 'paste' && (
+        <Dialog title="添加文章" onClose={() => go('reader/shelf')}>
           <form class="stack" onSubmit={create}>
             <label>
-              标题
-              <input name="title" maxLength={160} />
+              正文
+              <textarea
+                name="passage"
+                rows={11}
+                maxLength={400000}
+                required
+                placeholder="粘贴英文、中文或混排的文章"
+                value={passage}
+                onInput={(event) => setPassage(event.currentTarget.value)}
+              />
             </label>
             <label>
-              正文
-              <textarea name="passage" rows={12} maxLength={120000} required />
+              标题
+              <input
+                name="title"
+                maxLength={160}
+                placeholder="不填就用第一句"
+                value={title}
+                onInput={(event) => setTitle(event.currentTarget.value)}
+              />
             </label>
-            <button class="primary">进入精读</button>
+            <input
+              hidden
+              ref={picker}
+              type="file"
+              accept=".pdf,.epub,.html,.htm,.txt,.md,.markdown,.srt,.vtt"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                if (file) void open(file)
+                event.currentTarget.value = ''
+              }}
+            />
+            <div class="row">
+              <button class="primary" disabled={!passage.trim()}>
+                开始阅读
+              </button>
+              <button type="button" class="outline" onClick={() => picker.current?.click()}>
+                <Upload size={15} />
+                选择文件
+              </button>
+              <small>支持 PDF、EPUB 电子书、网页文件、TXT、Markdown 和字幕</small>
+            </div>
           </form>
         </Dialog>
+      )}
+      {detail && !shelf && (
+        <Empty
+          title="这篇文章不在了"
+          info="它可能已被删除，或者是没收藏就关掉的临时文章。"
+          action={
+            <button class="outline" onClick={() => go('reader/shelf')}>
+              看书架
+            </button>
+          }
+        />
       )}
     </>
   )
 }
 function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
-  const { snap, run, notice } = useStore()
+  const { snap, run, notice, confirm } = useStore()
   const profile = snap.data.profile,
     saved = snap.data.articles[lesson.id]
   const [lines, setLines] = useState<Record<number, Line>>({}),
@@ -534,7 +621,9 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
     [notes, setNotes] = useState<Record<string, string>>(saved?.notes || lesson.notes),
     [playing, setPlaying] = useState(false),
     [speaking, setSpeaking] = useState(-1),
-    [font, setFont] = useState(20),
+    [look, setLook] = useState<ReaderLook>(profile.reader),
+    [panel, setPanel] = useState(false),
+    [tab, setTab] = useState<'notes' | 'words'>('notes'),
     [original, setOriginal] = useState(false),
     [clip, setClip] = useState<Context>(),
     [word, setWord] = useState(''),
@@ -543,39 +632,115 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
     [status, setStatus] = useState('')
   const mounted = useRef(true),
     seen = useRef(new Set<number>()),
-    pending = useRef(new Set<number>()),
+    requested = useRef(new Set<number>()),
+    toolbar = useRef<HTMLDivElement>(null),
     article = useRef<HTMLDivElement>(null),
+    paragraphs = useRef<HTMLElement[]>([]),
+    anchor = useRef<{ element: HTMLElement; top: number }>(),
+    // Pages scroll by whole pixels. The remainder is carried over, or the text creeps with every change.
+    remainder = useRef<{ element: HTMLElement; error: number }>(),
+    queued = useRef(new Map<number, Line>()),
+    scrollTimer = useRef(0),
+    lastScroll = useRef(0),
+    follow = useRef(false),
     positionRef = useRef(position),
     notesRef = useRef(notes)
   const privacy = useRef(snap.info.privacy)
   privacy.current = snap.info.privacy
   useEffect(() => {
     if (snap.info.privacy) {
+      follow.current = false
       setPlaying(false)
       setSpeaking(-1)
     }
   }, [snap.info.privacy])
   const textAt = (index: number) =>
     original ? lesson.paragraphs[index] : lines[index]?.text || lesson.paragraphs[index]
-  const progress = (index: number, extra: Record<string, unknown> = {}) =>
-    request('progress', {
+  const progress = (index: number, extra: Record<string, unknown> = {}) => {
+    const draft = draftOf(lesson.id)
+    if (draft) keepDraft({ ...draft, position: index, notes: notesRef.current }, privacy.current)
+    return request('progress', {
       tabId: lesson.sourceTab,
       id: lesson.id,
       position: index,
       notes: notesRef.current,
       ...extra,
     })
-  function goto(index: number) {
+  }
+  function setCurrent(index: number) {
+    clearTimeout(scrollTimer.current)
     positionRef.current = index
     setPosition(index)
-    article.current
-      ?.querySelector(`[data-paragraph="${index}"]`)
-      ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
-  useEffect(() => {
-    let timer = 0,
-      readTimer = 0,
-      lastInteraction = Date.now(),
+  function readingTop() {
+    return (toolbar.current?.getBoundingClientRect().bottom || 0) + 12
+  }
+  function goto(index: number, fromSpeech = false) {
+    if (!fromSpeech) follow.current = false
+    setCurrent(index)
+    const element = paragraphs.current[index]
+    if (!element) return
+    const rect = element.getBoundingClientRect()
+    const top = readingTop()
+    if (rect.top >= top && rect.bottom <= innerHeight - 12) return
+    const room = innerHeight - top - 12
+    const offset = rect.height > room * 0.75 ? top : top + (room - rect.height) / 2
+    window.scrollBy({ top: rect.top - offset, behavior: 'instant' })
+    lastScroll.current = scrollY
+  }
+  function firstAt(height: number) {
+    let start = 0,
+      end = paragraphs.current.length
+    while (start < end) {
+      const middle = Math.floor((start + end) / 2)
+      if (paragraphs.current[middle].getBoundingClientRect().bottom <= height) start = middle + 1
+      else end = middle
+    }
+    return start
+  }
+  function rememberAnchor() {
+    if (scrollY > 0 && !anchor.current) {
+      const current = paragraphs.current[positionRef.current]?.getBoundingClientRect()
+      const element =
+        current && current.bottom > readingTop() && current.top < innerHeight
+          ? paragraphs.current[positionRef.current]
+          : paragraphs.current[firstAt(innerHeight * 0.3)]
+      if (element) {
+        const top = element.getBoundingClientRect().top
+        const error = remainder.current?.element === element ? remainder.current.error : 0
+        if (top < innerHeight) anchor.current = { element, top: top - error }
+      }
+    }
+  }
+  function applyQueued() {
+    if (!mounted.current || !queued.current.size) return
+    const selection = getSelection()
+    if (selection && !selection.isCollapsed && article.current?.contains(selection.anchorNode)) return
+    rememberAnchor()
+    const batch = Object.fromEntries(queued.current)
+    queued.current.clear()
+    setLines((previous) => ({ ...previous, ...batch }))
+  }
+  useLayoutEffect(() => {
+    const saved = anchor.current
+    anchor.current = undefined
+    if (!saved?.element.isConnected) return
+    const delta = saved.element.getBoundingClientRect().top - saved.top
+    if (Math.abs(delta) >= 1) {
+      window.scrollBy({ top: delta, behavior: 'instant' })
+    }
+    remainder.current = {
+      element: saved.element,
+      error: saved.element.getBoundingClientRect().top - saved.top,
+    }
+    lastScroll.current = scrollY
+  }, [lines, original, dual, look])
+  useLayoutEffect(() => {
+    paragraphs.current = Array.from(article.current?.querySelectorAll<HTMLElement>('[data-paragraph]') || [])
+    lastScroll.current = scrollY
+    if (position > 0) goto(position)
+    mounted.current = true
+    let lastInteraction = Date.now(),
       seconds = 0
     const activity = () => {
       lastInteraction = Date.now()
@@ -583,39 +748,39 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
     const controller = new AbortController()
     for (const name of ['scroll', 'keydown', 'pointerdown', 'pointermove'])
       window.addEventListener(name, activity, { signal: controller.signal, passive: true })
-    const observer = new IntersectionObserver(
-      (events) => {
-        const visible = events.filter((event) => event.isIntersecting)
-        if (!visible.length) return
-        const index = Number((visible[0].target as HTMLElement).dataset.paragraph)
-        clearTimeout(timer)
-        timer = window.setTimeout(() => {
-          positionRef.current = index
-          setPosition(index)
-        }, 260)
+    document.addEventListener('selectionchange', applyQueued, { signal: controller.signal })
+    window.addEventListener(
+      'scroll',
+      () => {
+        if (scrollY === lastScroll.current) return
+        lastScroll.current = scrollY
+        remainder.current = undefined
+        follow.current = false
+        clearTimeout(scrollTimer.current)
+        scrollTimer.current = window.setTimeout(() => {
+          if (
+            document.activeElement?.closest('.reader-aside, .popover') ||
+            document.querySelector('[role=dialog]')
+          )
+            return
+          const index = scrollY === 0 ? 0 : firstAt(Math.max(readingTop(), innerHeight * 0.3))
+          if (paragraphs.current[index]) setCurrent(index)
+        }, 180)
       },
-      { rootMargin: '-15% 0px -55% 0px' },
+      { signal: controller.signal, passive: true },
     )
-    for (const paragraph of article.current?.querySelectorAll('[data-paragraph]') || [])
-      observer.observe(paragraph)
-    if (position > 0)
-      article.current?.querySelector(`[data-paragraph="${position}"]`)?.scrollIntoView({ block: 'center' })
-    mounted.current = true
-    readTimer = window.setInterval(() => {
+    const readTimer = window.setInterval(() => {
       if (privacy.current) {
         seconds = 0
         return
       }
       if (document.hidden || Date.now() - lastInteraction > 75000) return
-      const paragraphs = Array.from(
-        article.current?.querySelectorAll<HTMLElement>('[data-paragraph]') || [],
-      ).filter((node) => {
-        const rect = node.getBoundingClientRect()
-        return rect.top < innerHeight && rect.bottom > 0
-      })
-      if (!paragraphs.length) return
+      const visible = paragraphs.current
+        .slice(firstAt(readingTop()), firstAt(innerHeight) + 1)
+        .filter((node) => node.getBoundingClientRect().top < innerHeight)
+      if (!visible.length) return
       seconds += 3
-      const text = paragraphs
+      const text = visible
         .flatMap((node) => {
           const index = Number(node.dataset.paragraph)
           if (seen.current.has(index)) return []
@@ -633,22 +798,93 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
     return () => {
       mounted.current = false
       controller.abort()
-      observer.disconnect()
-      clearTimeout(timer)
+      clearTimeout(scrollTimer.current)
       clearInterval(readTimer)
       speaker.stop()
       if (!privacy.current) void progress(positionRef.current).catch(() => {})
     }
   }, [lesson.id])
+  useLayoutEffect(() => {
+    const page = document.documentElement
+    page.dataset.immersive = ''
+    return () => {
+      delete page.dataset.immersive
+      delete page.dataset.tone
+    }
+  }, [])
+  useLayoutEffect(() => {
+    if (look.tone === 'auto') delete document.documentElement.dataset.tone
+    else document.documentElement.dataset.tone = look.tone
+  }, [look.tone])
+  const lookTimer = useRef(0)
+  function restyle(patch: Partial<ReaderLook>) {
+    rememberAnchor()
+    const next = { ...look, ...patch }
+    setLook(next)
+    clearTimeout(lookTimer.current)
+    lookTimer.current = window.setTimeout(
+      () =>
+        void request('profile', { patch: { reader: next } }).catch((error) => notice(speakableError(error))),
+      400,
+    )
+  }
+  const flip = (which: 'dual' | 'original') => {
+    rememberAnchor()
+    if (which === 'dual') setDual(!dual)
+    else {
+      stopReading()
+      setOriginal(!original)
+    }
+  }
+  const keys = useRef<(event: KeyboardEvent) => void>()
+  keys.current = (event) => {
+    if (event.key === 'Escape' && panel) return setPanel(false)
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      typingIn(event.target) ||
+      document.querySelector('.dialog')
+    )
+      return
+    const act = {
+      ArrowLeft: () => position > 0 && goto(position - 1),
+      ArrowRight: () => position < lesson.paragraphs.length - 1 && goto(position + 1),
+      p: play,
+      o: () => flip('original'),
+      d: () => !original && flip('dual'),
+      n: () => {
+        setTab('notes')
+        requestAnimationFrame(() =>
+          document.querySelector<HTMLElement>('.reader-aside textarea')?.focus({ preventScroll: true }),
+        )
+      },
+    }[event.key.length === 1 ? event.key.toLowerCase() : event.key]
+    if (!act) return
+    event.preventDefault()
+    act()
+  }
+  useEffect(() => {
+    const press = (event: KeyboardEvent) => keys.current!(event)
+    const outside = (event: PointerEvent) => {
+      if (!(event.target as Element).closest('.reader-tools')) setPanel(false)
+    }
+    window.addEventListener('keydown', press)
+    window.addEventListener('pointerdown', outside)
+    return () => {
+      window.removeEventListener('keydown', press)
+      window.removeEventListener('pointerdown', outside)
+    }
+  }, [])
   useEffect(() => {
     if (original) return
     const start = Math.max(0, position - 1)
     const ids = lesson.paragraphs
       .slice(start, start + 8)
       .map((_, offset) => offset + start)
-      .filter((index) => !pending.current.has(index) && !lines[index])
+      .filter((index) => !requested.current.has(index))
     if (!ids.length) return
-    ids.forEach((index) => pending.current.add(index))
+    ids.forEach((index) => requested.current.add(index))
     void request<Line[]>('lines', {
       lessonSite: lesson.site,
       lines: ids.map((index) => lesson.paragraphs[index]),
@@ -659,20 +895,26 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
     })
       .then((items) => {
         if (!mounted.current) return
-        setLines((previous) => ({
-          ...previous,
-          ...Object.fromEntries(ids.map((index, offset) => [index, items[offset]])),
-        }))
+        ids.forEach((index, offset) => queued.current.set(index, items[offset]))
+        applyQueued()
         setStatus(items.find((item) => item.notice)?.notice || '')
       })
-      .catch((error) => setStatus(speakableError(error)))
-      .finally(() => ids.forEach((index) => pending.current.delete(index)))
+      .catch((error) => {
+        ids.forEach((index) => requested.current.delete(index))
+        if (mounted.current) setStatus(speakableError(error))
+      })
   }, [position, original])
   useEffect(() => {
     if (snap.info.privacy) return
     const timer = setTimeout(() => void progress(position).catch(() => {}), 450)
     return () => clearTimeout(timer)
   }, [position, notes, snap.info.privacy])
+  function stopReading() {
+    follow.current = false
+    speaker.stop()
+    setPlaying(false)
+    setSpeaking(-1)
+  }
   function inspect(index: number, term = '') {
     const text = textAt(index),
       context = {
@@ -682,8 +924,8 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
       }
     setClip(context)
     setWord(term)
-    positionRef.current = index
-    setPosition(index)
+    stopReading()
+    setCurrent(index)
   }
   function content(index: number) {
     const text = textAt(index),
@@ -694,40 +936,51 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
       parts.push(text.slice(cursor, mark.start))
       const target = text.slice(mark.start, mark.end)
       parts.push(
-        <button
+        <span
+          role="button"
+          tabIndex={0}
           class="word-mark"
           title={mark.why}
           onClick={(event) => {
             event.stopPropagation()
             inspect(index, target)
           }}
-          style={{ '--strength': mark.power }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            inspect(index, target)
+          }}
+          style={{ '--strength': 0.45 + mark.power * 0.55 }}
         >
           {target}
-        </button>,
+        </span>,
       )
       cursor = mark.end
     }
     parts.push(text.slice(cursor))
     return parts
   }
+  const copies = useMemo(
+    () => lesson.paragraphs.map((_, index) => content(index)),
+    [lesson.paragraphs, lines, original],
+  )
   function play() {
-    if (playing) {
-      speaker.stop()
-      setPlaying(false)
-      setSpeaking(-1)
-      return
-    }
+    if (playing) return stopReading()
+    follow.current = true
+    let previous = -1
     setPlaying(true)
     void speaker.play(
       lesson.paragraphs.slice(position).map((_, offset) => textAt(position + offset)),
       profile.voice,
       profile.level,
       (index) => {
+        if (previous === index) return
+        previous = index
         setSpeaking(position + index)
-        goto(position + index)
+        if (follow.current) goto(position + index, true)
       },
       (error) => {
+        follow.current = false
         setPlaying(false)
         setSpeaking(-1)
         if (error) notice(error)
@@ -735,23 +988,78 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
       true,
     )
   }
+  const found = useMemo(() => {
+    const all = new Map<string, { term: string; index: number }>()
+    for (const [index, line] of Object.entries(lines))
+      for (const mark of line.marks)
+        if (!all.has(mark.id))
+          all.set(mark.id, { term: line.text.slice(mark.start, mark.end), index: Number(index) })
+    return [...all]
+  }, [lines])
+  const size = useMemo(() => counts(lesson.paragraphs.join(' ')), [lesson.id])
+  const last = position >= lesson.paragraphs.length - 1
   async function save() {
-    if (!saved && !confirm('将这篇文章的全文、来源域名和段落笔记保存到本机学习库？')) return
-    await run(request('article', { lesson: { ...lesson, position, notes } }), '已收藏全文和笔记')
+    if (
+      !saved &&
+      !(await confirm({
+        title: '收藏这篇文章？',
+        body: '全文、来源网站和段落笔记会保存在本机，之后没有网也能读。',
+        action: '收藏',
+      }))
+    )
+      return
+    await run(request('article', { lesson: { ...lesson, position, notes } }), '已收藏')
   }
   return (
     <>
-      <div class="spread reader-tools">
-        <button class="link" onClick={leave}>
-          <ArrowLeft size={16} />
-          阅读书架
-        </button>
+      <div
+        class="spread reader-tools"
+        ref={toolbar}
+        style={{ '--read': percent((position + 1) / lesson.paragraphs.length) }}
+      >
+        <div class="row gap-s reader-position">
+          <button class="link" onClick={leave}>
+            <ArrowLeft size={16} />
+            书架
+          </button>
+          <small>
+            {position + 1} / {lesson.paragraphs.length} 段
+          </small>
+        </div>
         <div class="row gap-s">
-          <button class={dual ? 'subtle selected' : 'outline'} onClick={() => setDual(!dual)}>
+          <button
+            class="icon"
+            aria-label="缩小字号"
+            disabled={look.size <= 16}
+            onClick={() => restyle({ size: Math.max(16, look.size - 2) })}
+          >
+            A−
+          </button>
+          <button
+            class="icon"
+            aria-label="放大字号"
+            disabled={look.size >= 30}
+            onClick={() => restyle({ size: Math.min(30, look.size + 2) })}
+          >
+            A+
+          </button>
+          <button class="outline" aria-expanded={panel} onClick={() => setPanel(!panel)}>
+            版式
+          </button>
+          <button
+            class={'outline' + (dual ? ' selected' : '')}
+            aria-pressed={dual}
+            disabled={original}
+            onClick={() => flip('dual')}
+          >
             <Languages size={15} />
             对照
           </button>
-          <button class="outline" onClick={() => setOriginal(!original)}>
+          <button
+            class={'outline' + (original ? ' selected' : '')}
+            aria-pressed={original}
+            onClick={() => flip('original')}
+          >
             {original ? '显示改写' : '只看原文'}
           </button>
           <button class="outline" onClick={play}>
@@ -760,26 +1068,86 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
           </button>
           <button class="primary" onClick={save}>
             {saved ? <BookmarkCheck size={15} /> : <Bookmark size={15} />}
-            {saved ? '保存笔记' : '收藏全文'}
+            {saved ? '已收藏' : '收藏全文'}
           </button>
         </div>
+        {panel && (
+          <div class="popover">
+            <div class="segments" role="group" aria-label="背景">
+              {(
+                [
+                  ['auto', '默认'],
+                  ['paper', '纸张'],
+                  ['night', '夜间'],
+                ] as const
+              ).map(([tone, label]) => (
+                <button
+                  aria-pressed={look.tone === tone}
+                  class={look.tone === tone ? 'selected' : ''}
+                  onClick={() => restyle({ tone })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div class="segments" role="group" aria-label="字体">
+              {(
+                [
+                  ['serif', '衬线'],
+                  ['sans', '无衬线'],
+                ] as const
+              ).map(([face, label]) => (
+                <button
+                  aria-pressed={look.face === face}
+                  class={look.face === face ? 'selected' : ''}
+                  onClick={() => restyle({ face })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {(
+              [
+                ['size', '字号', 16, 30, 1],
+                ['leading', '行距', 1.5, 2.4, 0.1],
+                ['width', '栏宽', 520, 900, 20],
+              ] as const
+            ).map(([key, label, min, max, step]) => (
+              <label>
+                <span class="spread">
+                  {label}
+                  <small class="num">{look[key]}</small>
+                </span>
+                <input
+                  type="range"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={look[key]}
+                  onInput={(event) => restyle({ [key]: Number(event.currentTarget.value) })}
+                />
+              </label>
+            ))}
+            <button
+              class="link"
+              onClick={() => saveFile(lessonMarkdown({ ...lesson, notes }), lesson.title, 'md')}
+            >
+              <Download size={14} />
+              导出为 Markdown
+            </button>
+          </div>
+        )}
       </div>
       <div class="reader-grid">
-        <div class="paper" ref={article}>
-          <div class="eyebrow">{lesson.site}</div>
+        <div
+          class={`paper mark-${profile.markStyle} face-${look.face}`}
+          ref={article}
+          style={{ '--measure': look.width + 'px', '--leading': look.leading }}
+        >
+          <small>
+            {lesson.site} · 约 {fmt(size.words)} 词，{Math.max(1, Math.round(size.words / 180))} 分钟
+          </small>
           <h1>{lesson.title}</h1>
-          <div class="spread">
-            <small>共 {lesson.paragraphs.length} 段 · 点击段落精读，悬浮改写查看原文</small>
-            <div class="row gap-s">
-              <button class="icon" onClick={() => setFont(Math.max(16, font - 2))}>
-                A−
-              </button>
-              <button class="icon" onClick={() => setFont(Math.min(30, font + 2))}>
-                A+
-              </button>
-            </div>
-          </div>
-          {status && <p class="warn">{status}</p>}
           {lesson.paragraphs.map((source, index) => {
             const line = lines[index],
               changed = textAt(index) !== source
@@ -791,21 +1159,23 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
                 }
                 data-paragraph={index}
               >
-                <span class="num">{String(index + 1).padStart(2, '0')}</span>
+                <span class="num" aria-hidden="true">
+                  {index + 1}
+                </span>
                 <p
                   class={'reading-copy ' + (changed ? 'changed' : '')}
-                  style={{ fontSize: font }}
+                  style={{ fontSize: look.size }}
                   onClick={() => {
                     const selected = getSelection()?.toString().trim()
                     if (selected) {
+                      stopReading()
+                      setCurrent(index)
                       setClip({ text: selected, original: changed ? source : undefined })
-                      setWord(
-                        selected.split(/\s+/).length <= 3 && /^[a-z' -]+$/i.test(selected) ? selected : '',
-                      )
+                      setWord(selected.split(/\s+/).length <= 3 && phrase.test(selected) ? selected : '')
                     } else inspect(index)
                   }}
                 >
-                  {content(index)}
+                  {copies[index]}
                 </p>
                 {changed && (
                   <div class={'original-copy ' + (dual ? 'always' : '')}>
@@ -813,91 +1183,132 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
                     {source}
                   </div>
                 )}
-                {notes[index] && <p class="margin-note">{notes[index]}</p>}
+                {notes[index] && <p class="margin-note pre">{notes[index]}</p>}
               </div>
             )
           })}
-          <div class="row">
-            <button class="primary" onClick={() => setCompose(true)}>
-              用英语复述 <PenLine size={16} />
-            </button>
-            {lesson.sourceTab && (
-              <button
-                class="outline"
-                onClick={async () => {
-                  try {
-                    await progress(position, { jump: true })
-                    await chrome.tabs.update(lesson.sourceTab!, { active: true })
-                  } catch {
-                    notice('原标签页已关闭')
-                  }
-                }}
-              >
-                回到原网页 <ExternalLink size={15} />
+          <div class="reader-end stack-tight">
+            <div class="row">
+              <button class="primary" onClick={() => setCompose(true)}>
+                <PenLine size={16} /> 用英语复述
               </button>
-            )}
+              {lesson.sourceTab && (
+                <button
+                  class="outline"
+                  onClick={async () => {
+                    try {
+                      await progress(position, { jump: true })
+                      await chrome.tabs.update(lesson.sourceTab!, { active: true })
+                    } catch {
+                      notice('原来的标签页已经关了')
+                    }
+                  }}
+                >
+                  回到原网页 <ExternalLink size={15} />
+                </button>
+              )}
+            </div>
+            <div class="row gap-s">
+              <small>这篇读起来：</small>
+              {[
+                ['easy', '太容易'],
+                ['difficult', '有点难'],
+              ].map(([reason, label]) => (
+                <button
+                  class="choice"
+                  onClick={() => run(request('feedback', { reason }), '记下了，后面的内容会跟着调整')}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-        <div class="reader-aside stack">
-          <Section title={`第 ${position + 1} 段`} action={<Play text={textAt(position)} />}>
-            <div class="row gap-s">
-              <button class="subtle" disabled={position <= 0} onClick={() => goto(position - 1)}>
-                上一段
-              </button>
-              <button
-                class="subtle"
-                disabled={position >= lesson.paragraphs.length - 1}
-                onClick={() => goto(position + 1)}
-              >
-                下一段
-              </button>
-            </div>
-            <button class="link" onClick={() => inspect(position)}>
-              逐句分析 <ChevronRight size={15} />
+        <aside class="reader-aside stack">
+          <div class="spread">
+            <button
+              class="icon"
+              aria-label="上一段"
+              disabled={position <= 0}
+              onClick={() => goto(position - 1)}
+            >
+              <ChevronLeft size={18} />
             </button>
-            <label>
-              段落笔记
+            <b>第 {position + 1} 段</b>
+            <button class="icon" aria-label="下一段" disabled={last} onClick={() => goto(position + 1)}>
+              <ChevronRight size={18} />
+            </button>
+          </div>
+          <div class="segments">
+            {(
+              [
+                ['notes', '笔记'],
+                ['words', `生词 ${found.length || ''}`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                aria-pressed={tab === key}
+                class={tab === key ? 'selected' : ''}
+                onClick={() => setTab(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {status && (
+            <p class="warn" role="status">
+              {status}
+            </p>
+          )}
+          {tab === 'notes' ? (
+            <>
               <textarea
+                aria-label="段落笔记"
+                rows={5}
                 value={notes[position] || ''}
-                placeholder="记录一个表达或疑问…"
+                placeholder="这一段里想记住什么？"
                 maxLength={3000}
                 disabled={snap.info.privacy}
+                onFocus={() => {
+                  follow.current = false
+                }}
                 onInput={(event) => {
                   const next = { ...notes, [position]: event.currentTarget.value }
                   notesRef.current = next
                   setNotes(next)
                 }}
               />
-            </label>
-            <small>
-              {snap.info.privacy
-                ? '隐私模式下不记录笔记'
-                : saved
-                  ? '自动保存到收藏'
-                  : '未收藏的笔记不会长期保留'}
-            </small>
-          </Section>
-          <Section title="理解反馈">
-            <p class="muted">只调整接下来的材料。</p>
-            <div class="row gap-s">
-              {[
-                ['easy', '太容易'],
-                ['difficult', '有点难'],
-              ].map(([reason, label]) => (
-                <button
-                  class="outline"
-                  onClick={() => run(request('feedback', { reason }), '已调整后续难度')}
-                >
-                  {label}
+              <small>
+                {snap.info.privacy
+                  ? '隐私模式下不记笔记'
+                  : saved
+                    ? '自动保存'
+                    : '收藏全文后，笔记才会一直保留'}
+              </small>
+              <div class="row gap-s">
+                <button class="subtle" onClick={() => inspect(position)}>
+                  精读这段
+                </button>
+                {!playing && <Play text={textAt(position)} />}
+              </div>
+            </>
+          ) : found.length ? (
+            <div class="word-list">
+              {found.map(([id, item]) => (
+                <button onClick={() => inspect(item.index, item.term)}>
+                  <span>{item.term}</span>
+                  {snap.data.cards[id]?.saved ? (
+                    <Check size={15} aria-label="已收藏" />
+                  ) : (
+                    <small class="num">{item.index + 1}</small>
+                  )}
                 </button>
               ))}
             </div>
-            <small>
-              目标英语占比 {Math.round(profile.languageShare * 100)}% · 提示强度{' '}
-              {Math.round(profile.aid * 100)}%
-            </small>
-          </Section>
-        </div>
+          ) : (
+            <p class="muted">往下读，值得学的表达会列在这里。</p>
+          )}
+        </aside>
       </div>
       {clip && (
         <Dialog title={word ? '查词' : '句子精读'} onClose={() => setClip(undefined)}>
@@ -905,8 +1316,11 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
         </Dialog>
       )}
       {compose && (
-        <Dialog title="尝试用英语复述" onClose={() => setCompose(false)}>
+        <Dialog title="用英语复述" onClose={() => setCompose(false)}>
+          <p class="muted">不看原文，用三五句话说说它讲了什么。</p>
           <textarea
+            aria-label="你的复述"
+            class="reply-field"
             rows={7}
             value={output}
             onInput={(event) => setOutput(event.currentTarget.value)}
@@ -920,7 +1334,7 @@ function Reading({ lesson, leave }: { lesson: Lesson; leave: () => void }) {
                 : ''
             }
           >
-            发送节选与复述，获得反馈
+            请 AI 批改（会附上原文节选）
           </RemoteAnswer>
         </Dialog>
       )}

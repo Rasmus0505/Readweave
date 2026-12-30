@@ -2,20 +2,41 @@ import {
   cardId,
   clamp,
   domainOf,
-  hash,
   normalize,
   retention,
   safeKey,
-  shouldProtect,
+  dueCards,
+  hash,
+  shareOf,
   sensitive,
   topicAffinity,
+  wordPattern,
+  wordsIn,
   type Data,
   type Entry,
   type Line,
   type Mark,
+  type Piece,
   type Profile,
 } from './model.ts'
+import {
+  properNames,
+  applyUnits,
+  chooseUnits,
+  clauseStart,
+  clauses,
+  findNegation,
+  findUnits,
+  hanCount,
+  interfaceText,
+  weighty,
+  type Phrases,
+  type Unit,
+} from './compose.ts'
+import type { Woven } from './foreign.ts'
+import { untag, type Shape } from './tongue.ts'
 import { extraChunks } from './phrases.ts'
+import { extraSimplifications } from './simplifications.ts'
 
 const chunks = `
 人工智能|artificial intelligence
@@ -135,7 +156,6 @@ const chunks = `
 注意力|attention
 耐心|patience
 知识|knowledge
-自由|freedom
 友谊|friendship
 幸福|happiness
 教育|education
@@ -208,16 +228,20 @@ const chunks = `
   .map((row) => row.split('|'))
   .concat(extraChunks)
   .sort((first, second) => second[0].length - first[0].length)
-const chunkStarts = new Map<string, string[][]>()
+const chunkEnglish = new Map<string, string>()
 const chunkGloss = new Map<string, string>()
 for (const chunk of chunks) {
   const [source, english] = chunk
-  if (!chunkStarts.has(source[0])) chunkStarts.set(source[0], [])
-  chunkStarts.get(source[0])!.push(chunk)
+  if (!chunkEnglish.has(source)) chunkEnglish.set(source, english)
   if (!chunkGloss.has(normalize(english))) chunkGloss.set(normalize(english), source)
 }
 
-const pairs: [string, string][] = [
+const phrases: Phrases = {
+  get: (source) => chunkEnglish.get(source),
+  longest: Math.max(...chunks.map(([source]) => source.length)),
+}
+
+const simplifications = new Map([
   ['owing to', 'because of'],
   ['adverse weather conditions', 'bad weather'],
   ['in the event that', 'if'],
@@ -238,12 +262,26 @@ const pairs: [string, string][] = [
   ['utilized', 'used'],
   ['purchased', 'bought'],
   ['postponed', 'put off'],
-]
+  ...extraSimplifications,
+])
+const simpleExpression = new RegExp(
+  `(?<![\\p{L}\\p{N}_'’/-]|\\w\\.)(${[...simplifications.keys()].join('|')})(?![\\p{L}\\p{N}_'’/-]|\\.\\w)`,
+  'giu',
+)
 const idioms = new Set(
   'as a result|in order to|in fact|at the same time|on the other hand|be interested in|because of|in spite of|call off|put off|carry out|take part in|take care of|pay attention to|make a difference|look forward to|deal with|give up|look up|turn out|depend on|find out|take off|run out of|go through|figure out|focus on|work out|break down|set up|come up with|make use of|as well as|as soon as|so that|rather than|in addition to|according to|instead of|even though|for example|sustainable development|climate change|artificial intelligence|machine learning|social media|free refills|stay up late|in the long run|economic growth|at least|no longer|keep in mind'.split(
     '|',
   ),
 )
+const fixedPhrases = new Set(idioms)
+for (const [, english] of chunks) {
+  if (english.includes(' ') && !clauseStart.test(english)) fixedPhrases.add(normalize(english))
+}
+const phraseWidths = new Map<string, number>()
+for (const term of fixedPhrases) {
+  const words = term.split(' ')
+  phraseWidths.set(words[0], Math.max(words.length, phraseWidths.get(words[0]) || 0))
+}
 const ignored = new Set(
   'a an the it you he his him her she they them me my we our their that this these those of in to on at for all from out so too but and or with by into up as if why who where when what how had has have been being is was were are be will shall do does did may can could would should not no yes your its than just also there here which very more much don t s ve re m d ll'.split(
     ' ',
@@ -353,11 +391,13 @@ const supplements: Record<string, [string, string, string, string, string?]> = {
 type Index = Record<string, [number, string, string]>
 type Row = [string, string, string, number, string, string, string]
 let ranked: Promise<Index> | undefined
+let known: Index | undefined
 const buckets = new Map<string, Promise<Record<string, Row>>>()
 const dictionary = (part: string) =>
   fetch(chrome.runtime.getURL(`dictionary/${part}.json`)).then((response) => response.json())
 const loadIndex = () =>
-  (ranked ??= dictionary('index').then((entries) => Object.setPrototypeOf(entries, null) as Index))
+  (ranked ??= dictionary('index').then((entries) => (known = Object.setPrototypeOf(entries, null) as Index)))
+export const warmUp = () => void loadIndex().catch(() => {})
 async function row(key: string): Promise<Row | undefined> {
   if (!/^[a-z]/.test(key) || !safeKey(key)) return
   const part = `${key.charCodeAt(0) - 97}-${(key.charCodeAt(1) || 0) % 8}`
@@ -369,9 +409,8 @@ async function row(key: string): Promise<Row | undefined> {
   return Object.hasOwn(entries, key) ? entries[key] : undefined
 }
 function lemmaOf(key: string, index: Index) {
-  if (key === 'was' || key === 'were') return 'be'
   const first = key.split(' ')[0]
-  const base = index[first]?.[1] || first
+  const base = /^(am|is|are|was|were)$/.test(first) ? 'be' : index[first]?.[1] || first
   const term = base + key.slice(first.length)
   return first === key || idioms.has(term) ? term : key
 }
@@ -381,7 +420,7 @@ function senseOf(key: string, text: string) {
 export async function lookup(word: string, text: string, data: Data): Promise<Entry> {
   const index = await loadIndex()
   const key = normalize(word).slice(0, 125)
-  const raw = await row(key)
+  const raw = (await row(key)) || (await row(key.normalize('NFD').replace(/[\u0300-\u036f]/g, '')))
   const lemma = raw?.[6] || lemmaOf(key, index)
   const base = lemma !== key ? await row(lemma) : raw
   const selected = senseOf(lemma, text)
@@ -438,6 +477,60 @@ export async function lookup(word: string, text: string, data: Data): Promise<En
             : 'ECDICT',
   }
 }
+let vocabulary: [string, number][] | undefined
+function closeTo(word: string, target: string) {
+  if (Math.abs(word.length - target.length) > 1) return false
+  let left = 0,
+    end = 0
+  while (left < word.length && word[left] === target[left]) left++
+  while (end < Math.min(word.length, target.length) - left && word.at(-1 - end) === target.at(-1 - end)) end++
+  const first = word.slice(left, word.length - end),
+    second = target.slice(left, target.length - end)
+  return (
+    first.length + second.length <= 2 ||
+    (first.length === 2 && second.length === 2 && first[0] === second[1] && first[1] === second[0])
+  )
+}
+export async function suggest(query: string, limit = 7) {
+  const term = normalize(query).slice(0, 48)
+  if (!term) return []
+  if (/[\u3400-\u9fff]/.test(term))
+    return chunks
+      .filter(([source, english]) => source.includes(term) && !clauseStart.test(english))
+      .sort((first, second) => first[0].length - second[0].length)
+      .slice(0, limit)
+      .map(([source, english]) => ({ word: english, meaning: source, close: false }))
+  const index = await loadIndex()
+  vocabulary ??= Object.entries(index)
+    .filter(([, entry]) => entry[0])
+    .map(([word, entry]) => [word, entry[0]] as [string, number])
+    .sort((first, second) => first[1] - second[1])
+  const words: string[] = index[term] ? [term] : []
+  for (const phrase of idioms)
+    if (words.length < 3 && phrase.startsWith(term) && phrase !== term) words.push(phrase)
+  // Base forms come first, so "commu" offers community before communities.
+  const inflected: string[] = []
+  for (const [word] of vocabulary) {
+    if (words.length >= limit) break
+    if (word === term || !word.startsWith(term)) continue
+    if (index[word][1]?.startsWith(term)) inflected.push(word)
+    else words.push(word)
+  }
+  words.push(...inflected.slice(0, limit - words.length))
+  const close = !words.length && term.length > 3
+  if (close)
+    for (const [word] of vocabulary) {
+      if (words.length >= 4) break
+      if (closeTo(term, word)) words.push(word)
+    }
+  return Promise.all(
+    words.map(async (word) => {
+      const entry = await row(word)
+      const base = entry?.[0] ? entry : entry?.[6] ? await row(entry[6]) : undefined
+      return { word, meaning: (base?.[0] || chunkGloss.get(word) || '').split('\n')[0], close }
+    }),
+  )
+}
 const targetTags: Record<string, string> = {
   中高考: 'gk',
   四级: 'cet4',
@@ -448,12 +541,13 @@ const targetTags: Record<string, string> = {
 }
 export function selectMarks(text: string, data: Data, index: Index, now = Date.now()): Mark[] {
   const profile = data.profile
-  const tokens = Array.from(text.matchAll(/[a-zA-Z]+(?:['’-][a-zA-Z]+)*/g))
+  const tokens = Array.from(text.matchAll(wordPattern))
   const interests = [...profile.goals, ...profile.interests]
   const topic = domainOf(text)
   const affinity = topicAffinity(data, topic)
   const scored: (Mark & { score: number })[] = []
   const seen = new Set<string>()
+  let phraseEnd = 0
   for (let cursor = 0; cursor < tokens.length; cursor++) {
     const token = tokens[cursor]
     const start = token.index!
@@ -461,11 +555,12 @@ export function selectMarks(text: string, data: Data, index: Index, now = Date.n
     let key = normalize(token[0])
     if (!safeKey(key)) continue
     let phrase = false
-    for (let count = Math.min(4, tokens.length - cursor); count >= 2; count--) {
+    const width = Math.max(phraseWidths.get(key) || 0, phraseWidths.get(lemmaOf(key, index)) || 0)
+    for (let count = Math.min(width, tokens.length - cursor); count >= 2; count--) {
       const last = tokens[cursor + count - 1]
       const stop = last.index! + last[0].length
       const trial = normalize(text.slice(start, stop))
-      if (idioms.has(lemmaOf(trial, index)) || chunkGloss.has(trial)) {
+      if (fixedPhrases.has(trial) || idioms.has(lemmaOf(trial, index))) {
         key = trial
         end = stop
         phrase = true
@@ -475,6 +570,9 @@ export function selectMarks(text: string, data: Data, index: Index, now = Date.n
     const lemma = lemmaOf(key, index)
     const id = cardId(lemma, senseOf(lemma, text)?.[1])
     const card = data.cards[id] || data.cards[cardId(lemma)]
+    const due = card?.saved && card.due <= now && profile.autoReview
+    if (end <= phraseEnd && !due && card?.pinned !== 'learn') continue
+    if (phrase) phraseEnd = Math.max(phraseEnd, end)
     if (
       seen.has(id) ||
       card?.pinned === 'known' ||
@@ -486,7 +584,6 @@ export function selectMarks(text: string, data: Data, index: Index, now = Date.n
     const rank = phrase ? 2000 : position || (tags || card ? 5000 : 0)
     if (!rank && !card) continue
     const known = card ? retention(card, now) : 0
-    const due = card?.saved && card.due <= now && profile.autoReview
     if (!due && known > 0.81) continue
     const fit = Math.exp(-Math.abs(Math.log(Math.max(rank, 1) / (profile.lexical * 1.12))))
     const examAt = profile.goals.findIndex(
@@ -529,112 +626,209 @@ export function selectMarks(text: string, data: Data, index: Index, now = Date.n
               : '接近你的词频范围',
     })
   }
-  const limit = Math.min(10, Math.ceil(tokens.length * (0.028 + profile.aid * 0.043)))
+  // In a text that is all English, a mark every other line is enough. More would only get in the way.
+  const density = /[\u3400-\u9fff]/.test(text) ? 1 : 0.5
+  const limit = Math.min(10, Math.ceil(tokens.length * (0.028 + profile.aid * 0.043) * density))
   const chosen: Mark[] = []
-  const phrases = scored.filter((candidate) => candidate.id.includes(' '))
   for (const mark of scored.sort((first, second) => second.score - first.score)) {
     if (chosen.length >= limit) break
-    if (
-      !data.cards[mark.id] &&
-      phrases.some((phrase) => phrase !== mark && phrase.start <= mark.start && phrase.end >= mark.end)
-    )
-      continue
     if (!chosen.some((other) => mark.start < other.end && mark.end > other.start)) chosen.push(mark)
   }
   return chosen.sort((first, second) => first.start - second.start)
 }
 function matchCase(original: string, term: string) {
+  if (original === original.toUpperCase()) return term.toUpperCase()
   return /^[A-Z]/.test(original) ? term[0].toUpperCase() + term.slice(1) : term
 }
-const segmenter =
-  typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh-CN', { granularity: 'word' }) : undefined
-function safeBoundary(text: string, start: number, stop: number, boundaries: Set<number>) {
-  const source = text.slice(start, stop)
-  if (segmenter && (!boundaries.has(start) || !boundaries.has(stop))) return false
-  if (source === '太阳' && /^[能系穴镜光]/.test(text.slice(stop))) return false
-  if (source === '咖啡' && /^[馆店杯机因豆色粉厅]/.test(text.slice(stop))) return false
-  if (source === '学习英语' && /(想|在|要|去|该|爱|始|继续)$/.test(text.slice(0, start))) return false
-  if (source.endsWith('人') && text[stop] === '民') return false
-  return !/^(者|家|师|学院|专业|主义|产业|部门|公司|大学|委员会|部长|集团|银行|证券)/.test(text.slice(stop))
+const names = /^(?:[A-Z][a-z]+|I|Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)(?:day)?$/
+/** Whether this word is probably above the reader, going by frequency and by what they have shown they know. */
+function above(word: string, data: Data, index: Index) {
+  const key = normalize(word)
+  if (key.length < 3 || ignored.has(key)) return false
+  const lemma = lemmaOf(key, index)
+  const card = data.cards[cardId(lemma)]
+  if (card) return card.pinned !== 'known' && retention(card) < 0.7
+  const rank = index[lemma]?.[0] || index[key]?.[0]
+  if (rank) return rank > data.profile.lexical * 1.25
+  return !key.split(/['-]/).every((part) => index[part]?.[0] && index[part][0] <= data.profile.lexical * 1.25)
+}
+/** Two new words in a hundred. The fraction is settled by the text itself, so a reload shows the same page. */
+export function freshLimit(source: string, share: number) {
+  const amount = (hanCount(source) / 1.6) * 0.02 + (share > 0.45 ? 0.5 : 0.25)
+  return Math.floor(amount + (Number.parseInt(hash(source), 36) % 100) / 100)
+}
+/** Whole phrases rarely add up to the exact share, and dense pages offer few, so study mode aims a little higher. */
+const reachShare = (share: number) => Math.min(1, share + Math.max(0, share - 0.2))
+/** Leaves out terms the page already explains in English. */
+function unexplained(text: string, units: Unit[]) {
+  if (!/[a-z]/i.test(text)) return units
+  const existing = ` ${normalize(text).replace(/[^a-zé'-]+/g, ' ')} `
+  return units.filter(
+    (unit) =>
+      !existing.includes(` ${normalize(unit.english)} `) &&
+      !/^\s*[（(]\s*(?:(?:英文|英语|简称|缩写)\s*[：:]?\s*)?[a-z]/i.test(text.slice(unit.end)) &&
+      !(/[a-z]\s*[（(]\s*$/i.test(text.slice(0, unit.start)) && /^\s*[）)]/.test(text.slice(unit.end))),
+  )
+}
+/** What stands directly before and after a text that is only part of a sentence. */
+export type Around = [before: string, after: string]
+const alone: Around = ['', '']
+export function selectUnits(
+  text: string,
+  data: Data,
+  sentences: Unit[] = [],
+  around = alone,
+  { wanted, avoid = [] }: { wanted?: number; avoid?: { start: number; end: number }[] } = {},
+) {
+  const { profile } = data
+  const share = wanted ?? shareOf(profile)
+  const total = Math.max(1, hanCount(text))
+  if (sentences.length && profile.rewriteUnit === 'sentences') return sentences
+  const spent = sentences.reduce((sum, unit) => sum + hanCount(text.slice(unit.start, unit.end)), 0)
+  if (sentences.length && spent / total >= reachShare(share) * 0.85) return sentences
+  const due = profile.autoReview
+    ? dueCards(data)
+        .slice(0, 60)
+        .map((card) => normalize(card.word))
+    : []
+  const review = due.length
+    ? (unit: Unit) => {
+        const english = ` ${normalize(unit.english)} `
+        return due.some((word) => english.includes(` ${word} `) || english.includes(` ${word}s `))
+      }
+    : undefined
+  const learned = (unit: Unit) => data.cards[cardId(unit.english)]?.pinned !== 'known' || share > 0.3
+  const index = known as Index | undefined
+  const units = unexplained(text, unitsWithin(text, around)).filter(
+    (unit) =>
+      learned(unit) &&
+      [...sentences, ...avoid].every((other) => unit.end <= other.start || unit.start >= other.end),
+  )
+  const chosen = chooseUnits(text, units, {
+    share: reachShare(share) - spent / total,
+    fresh: index ? (word) => above(word, data, index) : undefined,
+    freshLimit: freshLimit(text, share),
+    review,
+  })
+  return [...sentences, ...chosen].sort((first, second) => first.start - second.start)
+}
+function unitsWithin(text: string, [before, after]: Around) {
+  if (!before && !after) return findUnits(text, phrases)
+  const end = before.length + text.length
+  return findUnits(before + text + after, phrases)
+    .filter((unit) => unit.start >= before.length && unit.end <= end)
+    .map((unit) => ({ ...unit, start: unit.start - before.length, end: unit.end - before.length }))
+}
+const starters = new Set(
+  'the a an this that these those it he she we they you there here in on at for with from by to of as and but or so if when while after before since because although though however then now today yesterday tomorrow after all some many most more every each no not what why how who where which his her my your our their its one two three four five six seven eight nine ten can could will would should may might must do does did is are was were have has had let get make take go please just only even also both either such because during until unless without within about over under through between among against last next first second finally recently usually often sometimes'.split(
+    ' ',
+  ),
+)
+function fitCase(english: string, atStart: boolean, index?: Index) {
+  if (atStart) return english
+  const first = english.match(/^[A-Z][a-z'’]*/)?.[0]
+  if (!first || first === 'I' || first.startsWith("I'")) return english
+  const lower = first.toLowerCase()
+  const rest = english.slice(first.length)
+  // Another capital right behind it makes it a name: South Korea, Yu Chengdong.
+  const named = properNames.has(first) || /^ [A-Z][a-z]/.test(rest)
+  const common =
+    starters.has(lower) || (!named && !!(index?.[lower] || index?.[lower.replace(/(?:es|s|ed|d)$/, '')]))
+  return common ? lower + english.slice(first.length) : english
+}
+/** Picks whole clauses worth saying in English and has them translated on this device. */
+export async function sentenceUnits(
+  text: string,
+  data: Data,
+  translate: (text: string) => Promise<string>,
+  [before, after] = alone,
+): Promise<Unit[]> {
+  const index = await loadIndex()
+  const share = shareOf(data.profile)
+  const total = hanCount(text)
+  if (total < 6) return []
+  const parts = clauses(text).filter((part) => {
+    const source = text.slice(part.start, part.end),
+      size = hanCount(source)
+    return (
+      size >= 5 &&
+      size <= 34 &&
+      size / source.length > 0.6 &&
+      !/[《》“”"「」『』【】（）()…—、/|]/.test(source) &&
+      // Half a sentence that continues in a link would be translated without its other half.
+      !(part.start === 0 && /[\p{L}\p{N}]$/u.test(before)) &&
+      !(part.end === text.length && /^[\p{L}\p{N}]/u.test(after)) &&
+      !sensitive(source)
+    )
+  })
+  const seed = (part: { start: number; end: number }) =>
+    (Number.parseInt(hash(text.slice(part.start, part.end)), 36) % 1000) / 1000
+  // One clause that is the whole text can only be all or nothing, so a share becomes a chance.
+  if (parts.length === 1 && hanCount(text.slice(parts[0].start, parts[0].end)) > total * 0.75) {
+    if (seed(parts[0]) > share * 1.1 || (total < 9 && !/[。！？!?]$/.test(text))) return []
+  }
+  const budget = total * reachShare(share)
+  const limit = Math.max(1, freshLimit(text, share))
+  const chosen: Unit[] = []
+  let used = 0,
+    news = 0,
+    tries = 0
+  const eager = data.profile.rewriteUnit === 'sentences'
+  const reach = share > 0.5 ? 40 : eager ? 16 : share > 0.25 ? 9 : 5
+  for (const part of parts.sort(
+    (first, second) => Number(second.whole) - Number(first.whole) || seed(first) - seed(second),
+  )) {
+    if (used >= budget * (eager ? 0.95 : 0.8) || tries >= reach) break
+    const source = text.slice(part.start, part.end),
+      size = hanCount(source)
+    if (
+      chosen.length ? used + size > budget * 1.3 : size > Math.max(budget * 1.7, parts.length === 1 ? 99 : 12)
+    )
+      continue
+    tries++
+    const english = (
+      await translate(
+        part.whole && /[。！？!?]/.test(text[part.end] || '') ? source + text[part.end] : source,
+      )
+    ).replace(/[.。!?]\s*$/, '')
+    if (!english) continue
+    const atStart = /(?:^|[。！？!?\n]\s*)$/.test(before + text.slice(0, part.start))
+    const words = Array.from(english.matchAll(wordPattern), (match) => match)
+    const hard = words.filter(
+      (match) => !(match.index > 0 && names.test(match[0])) && above(match[0], data, index),
+    ).length
+    if (hard > Math.max(limit - news, Math.floor(words.length * (share > 0.5 ? 0.12 : 0.06)))) continue
+    chosen.push({ start: part.start, end: part.end, english: fitCase(english, atStart, index), weight: 9 })
+    used += size
+    news += hard
+  }
+  return chosen.sort((first, second) => first.start - second.start)
+}
+/** Where each English stretch ended up, and the Chinese it stands for. */
+function piecesOf(source: string, text: string, units: Unit[]) {
+  const pieces: Piece[] = []
+  const lower = text.toLowerCase()
+  let cursor = 0
+  for (const unit of units) {
+    const start = lower.indexOf(unit.english.toLowerCase(), cursor)
+    if (start < 0) continue
+    cursor = start + unit.english.length
+    pieces.push({ start, end: cursor, source: source.slice(unit.start, unit.end) })
+  }
+  return pieces
 }
 export function offlineRewrite(text: string, data: Data) {
   const profile = data.profile
-  if (shouldProtect(text) || sensitive(text)) return text
-  if (/[\u3400-\u9fff]/.test(text)) {
-    const candidates: { start: number; end: number; english: string; score: number; clause: boolean }[] = []
-    const boundaries = new Set<number>([0, text.length])
-    if (segmenter) for (const part of segmenter.segment(text)) boundaries.add(part.index)
-    const matched = new Set<string>()
-    for (let start = 0; start < text.length; start++)
-      for (const [source, english] of chunkStarts.get(text[start]) || []) {
-        if (matched.has(source) || !text.startsWith(source, start)) continue
-        const stop = start + source.length
-        if (!safeBoundary(text, start, stop, boundaries)) continue
-        const entire = /^[，,。！？!？；;\s]*$/.test(text.slice(0, start) + text.slice(stop))
-        const clause = /^(?:I |The (?:match|meeting|weather)|This coffee|so I )/.test(english)
-        if (clause) {
-          if (
-            !/(?:^|[。！？，,\s])$/.test(text.slice(0, start)) ||
-            !/^(?:[。！？，,\s]|$)/.test(text.slice(stop))
-          )
-            continue
-          if (profile.span < (entire && english.length > 34 ? 0.68 : 0.44)) continue
-        }
-        if (source === '研究表明' && text.slice(stop).startsWith('，')) continue
-        if (/[一二三四五六七八九十每几两\d]/.test(text[start - 1] || '') && !/(杯|个)/.test(source[0]))
-          continue
-        const card =
-          data.cards[cardId(english)] ||
-          (/postponed/.test(english) ? data.cards[cardId('postpone')] : undefined)
-        const review = profile.autoReview && card?.saved && card.pinned !== 'known' && card.due <= Date.now()
-        matched.add(source)
-        candidates.push({
-          start,
-          end: stop,
-          english,
-          clause,
-          score:
-            source.length +
-            Number.parseInt(hash(source + text).slice(-2), 36) / 2000 +
-            (review ? 10 : 0) +
-            (start === 0 && clause ? 2 : 0),
-        })
-      }
-    const selected: typeof candidates = []
-    const budget = Math.ceil(text.replace(/[^\u3400-\u9fff]/g, '').length * profile.languageShare)
-    let used = 0
-    for (const item of candidates.sort((first, second) => second.score - first.score)) {
-      if (used >= budget || selected.length >= 7) break
-      if (selected.some((other) => item.start <= other.end && item.end >= other.start)) continue
-      if (
-        candidates.some(
-          (other) => !other.clause && other.start <= item.start && other.end >= item.end && other !== item,
-        )
-      )
-        continue
-      if (used && used + item.end - item.start > budget + 1) continue
-      selected.push(item)
-      used += item.end - item.start
-    }
-    let output = text
-    for (const item of selected.sort((first, second) => second.start - first.start))
-      output = output.slice(0, item.start) + ' ' + item.english + ' ' + output.slice(item.end)
-    if (!selected.length) return text
-    output = output
-      .replace(/ +([。！？；：，、,.!?])/g, '$1')
-      .replace(/([，。！？；、]) +/g, '$1')
-      .trim()
-    output = output.replace(/(^|[。？！])([A-Z][A-Za-z ,'-]+)。(?!$)/g, '$1$2. ')
-    if (!/[\u3400-\u9fff]/.test(output))
-      output = output.replace(/。/g, '.').replace(/，/g, ', ').replace(/！/g, '!').replace(/？/g, '?')
-    return output
-  }
+  if (/[\u3400-\u9fff]/.test(text)) return applyUnits(text, selectUnits(text, data))
+  if (sensitive(text) || !profile.simplifyEnglish) return text
   let output = text
   if (profile.syntax < 0.6) {
-    for (const [source, simple] of pairs) {
-      if (source === 'postponed' && data.cards[cardId('postpone')]?.saved) continue
-      output = output.replace(new RegExp(`\\b${source}\\b`, 'gi'), (match) => matchCase(match, simple))
-    }
+    output = output.replace(simpleExpression, (match) => {
+      const source = match.toLowerCase()
+      if (source === 'postponed' && data.cards[cardId('postpone')]?.saved) return match
+      const simple = simplifications.get(source)
+      return simple ? matchCase(match, simple) : match
+    })
   }
   if (profile.lexical > 3300 || (profile.autoReview && data.cards[cardId('postpone')]?.due <= Date.now())) {
     output = output
@@ -643,7 +837,7 @@ export function offlineRewrite(text: string, data: Data) {
         '$1 postpone',
       )
       .replace(
-        /\b((?:meeting|event|trip|match|decision|conference|flight) (?:was|were|has been|had been|is)) put off\b/gi,
+        /\b((?:meeting|event|trip|match|decision|conference|flight) (?:was|were|has been|had been|is)) put off\b(?![-/])/gi,
         '$1 postponed',
       )
   }
@@ -658,7 +852,17 @@ export function validChange(source: string, output: string) {
     /[<>]|https?:|```/.test(output)
   )
     return false
-  const constants = (text: string) => text.match(/\d+(?:[.,:/-]\d+)*|\b[A-Z]{2,}\b/g) || []
+  const constants = (text: string): string[] => text.match(/\d+(?:[.,:/-]\d+)*|\b[A-Z]{2,}\b/g) || []
+  if (/[\u3400-\u9fff]/.test(source)) {
+    // Order and Chinese numerals may change with the sentence, the figures themselves may not.
+    const before = constants(source),
+      after = constants(output)
+    return (
+      before.every((item) => after.includes(item)) &&
+      (/[零一二两三四五六七八九十百千万亿半]/.test(source) || after.every((item) => before.includes(item))) &&
+      findNegation(source) === findNegation(output)
+    )
+  }
   if (constants(source).join('|') !== constants(output).join('|')) return false
   const negatives = (text: string) =>
     text.match(
@@ -674,37 +878,201 @@ export function validChange(source: string, output: string) {
 export function correctionKey(source: string, site = '') {
   return site ? `site:${site}\n${source}` : 's:' + source
 }
-export async function makeLine(
-  source: string,
-  data: Data,
-  protectedPage = false,
-  remote?: { text: string; reason: string },
-  notice = '',
-  site = '',
-): Promise<Line> {
-  if (sensitive(source)) return { source, text: source, reason: '隐私保护', protected: true, marks: [] }
-  const locked = protectedPage || shouldProtect(source)
+export interface LineOptions {
+  /** A finished rewrite from an AI service. */
+  remote?: { text: string; reason: string }
+  /** Clauses already translated on this device. */
+  sentences?: Unit[]
+  notice?: string
+  site?: string
+  originalOnly?: boolean
+  /** A button, a menu entry or a table heading. */
+  label?: boolean
+  around?: Around
+}
+export async function makeLine(source: string, data: Data, options: LineOptions = {}): Promise<Line> {
+  const {
+    remote,
+    sentences = [],
+    notice = '',
+    site = '',
+    originalOnly = false,
+    label = false,
+    around,
+  } = options
+  const index: Index = await loadIndex()
   const personal = data.corrections[correctionKey(source, site)]
-  const text = locked
-    ? source
-    : personal !== undefined
-      ? personal || source
-      : remote && validChange(source, remote.text)
-        ? remote.text
-        : offlineRewrite(source, data)
-  const reason = locked
-    ? '已保护原文'
-    : personal !== undefined
-      ? '个人纠正'
-      : text === source
-        ? '保留原文'
-        : remote?.text === text
-          ? remote.reason || '按你的阅读水平改写'
-          : /[\u3400-\u9fff]/.test(source)
-            ? '离线词组替换 · 保留中文上下文'
-            : '离线同义改写 · 调整表达难度'
-  const marks = await loadIndex().then((index) => selectMarks(text, data, index))
-  return { source, text, marks, reason, protected: locked, notice }
+  const chinese = /[\u3400-\u9fff]/.test(source)
+  let text = source,
+    reason = '保留原文',
+    pieces: Piece[] | undefined
+  if (originalOnly) reason = '原文高亮'
+  else if (personal !== undefined) {
+    text = personal || source
+    reason = '个人纠正'
+  } else if (remote && validChange(source, remote.text)) {
+    text = remote.text
+    reason = remote.reason || '按你的阅读水平改写'
+  } else if (label && chinese) {
+    const english = interfaceText(source, phrases)
+    const simple = (word: string) =>
+      !index[normalize(word)]?.[0] || index[normalize(word)][0] <= data.profile.lexical * 2.5
+    if (english && (wordsIn(english) as string[]).every(simple)) {
+      text = english
+      reason = '界面文字'
+      pieces = [{ start: 0, end: text.length, source }]
+    }
+  } else if (chinese) {
+    const units = selectUnits(source, data, sentences, around)
+    text = applyUnits(source, units, around?.[0])
+    pieces = piecesOf(source, text, units)
+    if (units.length) reason = sentences.length ? '本机翻译引擎 · 整句' : '本机词组改写'
+  } else {
+    text = offlineRewrite(source, data)
+    if (text !== source) reason = '离线同义改写 · 调整表达难度'
+  }
+  // Matrix or Mate in a Chinese sentence is somebody's product, not a word to learn.
+  const brand = (mark: Mark) =>
+    chinese &&
+    /[A-Z]/.test(text[mark.start]) &&
+    !pieces?.some((piece) => piece.start <= mark.start && piece.end >= mark.end)
+  const marks =
+    label && text !== source ? [] : selectMarks(text, data, index).filter((mark) => remote || !brand(mark))
+  if (originalOnly && chinese) {
+    for (const { start, end, english } of selectUnits(text, data)) {
+      const id = cardId(english)
+      if (data.cards[id]?.pinned === 'known' || marks.some((mark) => mark.start < end && mark.end > start))
+        continue
+      marks.push({ start, end, id, term: english, power: 0.85, why: text.slice(start, end) })
+    }
+    marks.sort((first, second) => first.start - second.start)
+  }
+  return { source, text, marks, reason, pieces, protected: false, notice }
+}
+/** Button and menu text is only worth reading in English when the words are easy. */
+/** Menu entries have usual names, which the word list knows better than a translator that sees two characters. */
+export const labelName = (text: string) =>
+  // The Chinese that goes with a risky button is added later, when the button is put together.
+  interfaceText(text.trim(), phrases)?.replace(/(?<=[a-z]) [\u3400-\u9fff]+$/i, '')
+const easyLabel = (english: string, data: Data, index: Index) =>
+  (wordsIn(english) as string[]).every((word) => {
+    const rank = index[normalize(word)]?.[0]
+    return !rank || rank <= data.profile.lexical * 2.5
+  })
+/**
+ * Puts a translated passage together for this reader: all of it in English, or Chinese in which whole easy
+ * sentences and, where those do not fill the share, single phrases are English.
+ */
+export async function weaveParts(
+  parts: { english: string; chinese: string; gap?: string }[],
+  data: Data,
+  shape: Shape,
+  label = false,
+): Promise<Woven> {
+  const index = await loadIndex()
+  const { profile } = data
+  const share = shareOf(profile)
+  const sides = parts.map(({ english, chinese }) => ({ english: untag(english), chinese: untag(chinese) }))
+  const clean = (text: string) => text.replace(/<[^<>]*>/g, '')
+  const inEnglish = new Set<number>()
+  if (shape !== 'mixed') parts.forEach((_, part) => inEnglish.add(part))
+  else if (label) {
+    if (!sides[0].chinese.text || easyLabel(sides[0].english.text, data, index)) inEnglish.add(0)
+  } else {
+    const list = sides
+      .map(({ english, chinese }, part) => ({
+        part,
+        size: hanCount(chinese.text) || 1,
+        seed: (Number.parseInt(hash(chinese.text || english.text), 36) % 1000) / 1000,
+        words: wordsIn(english.text) as string[],
+        bare: !chinese.text,
+      }))
+      .sort((first, second) => first.seed - second.seed)
+    const budget = list.reduce((sum, item) => sum + item.size, 0) * reachShare(share)
+    let used = 0
+    for (const { part, size, seed, words, bare } of list) {
+      const hard = words.filter((word) => !names.test(word) && above(word, data, index)).length
+      const fits =
+        list.length === 1
+          ? seed <= share * 1.1
+          : used < budget * 0.8 && (used ? used + size <= budget * 1.3 : size <= Math.max(budget * 1.7, 12))
+      if (!bare && (!fits || hard > Math.max(1, words.length * 0.12))) continue
+      inEnglish.add(part)
+      used += size
+    }
+  }
+  const total = sides.reduce((sum, { chinese }) => sum + hanCount(chinese.text), 0) || 1
+  const said = sides.reduce(
+    (sum, { chinese }, part) => sum + (inEnglish.has(part) ? hanCount(chinese.text) : 0),
+    0,
+  )
+  const left = Math.max(0, (share * total - said) / Math.max(1, total - said))
+  const links: Woven['links'] = []
+  const ends: Woven['parts'] = []
+  let text = ''
+  const add = (piece: string) => {
+    if (/[\p{L}\p{N}%),;:]$/u.test(text) && /^[\p{L}\p{N}(]/u.test(piece)) {
+      const [one, two] = [text.at(-1)!, piece[0]]
+      // English needs a space against either language, two Chinese characters never do.
+      if (/[^\u3400-\u9fff]/.test(one) || /[^\u3400-\u9fff]/.test(two)) text += ' '
+    }
+    const start = text.length
+    text += piece
+    return start
+  }
+  for (const [part, side] of sides.entries()) {
+    const english = inEnglish.has(part)
+    const { text: body, links: marked } = english ? side.english : side.chinese
+    const units =
+      english || label || left < 0.03
+        ? []
+        : selectUnits(body, data, [], alone, { wanted: left, avoid: marked })
+    const say = (from: number, to: number) => {
+      const piece = body.slice(from, to)
+      // A sentence that could not be translated safely stays entirely in Chinese.
+      if (english) return /[\u3400-\u9fff]/.test(piece) ? piece : offlineRewrite(piece, data)
+      const mine = units.filter((unit) => unit.start >= from && unit.end <= to)
+      if (!mine.length) return piece
+      const said = applyUnits(
+        piece,
+        mine.map((unit) => ({ ...unit, start: unit.start - from, end: unit.end - from })),
+        body.slice(0, from),
+      )
+      // The sentence goes on in Chinese after the link, so it keeps Chinese punctuation.
+      return /[，；：、。！？]$/.test(piece) ? said.replace(/[^\p{L}\p{N}]\s*$/u, piece.at(-1)!) : said
+    }
+    if (text)
+      text += parts[part - 1].gap || (/[\u3400-\u9fff。！？，；：」』）]$/.test(text) && !english ? '' : ' ')
+    let cursor = 0
+    for (const link of marked) {
+      if (link.start > cursor) add(say(cursor, link.start))
+      const start = add(body.slice(link.start, link.end))
+      links.push({ part, id: link.id, start, end: text.length })
+      cursor = link.end
+    }
+    if (cursor < body.length) add(say(cursor, body.length))
+    ends.push({ end: text.length, english: clean(side.english.text), chinese: clean(side.chinese.text) })
+  }
+  if (label) {
+    const { english, chinese } = ends[0]
+    // A button that pays or deletes says so in Chinese as well.
+    const both = inEnglish.has(0) && weighty.test(chinese)
+    if (inEnglish.has(0) && /^[a-z]/.test(text)) text = text[0].toUpperCase() + text.slice(1)
+    if (both) text += ' ' + chinese
+    return {
+      text,
+      links,
+      marks: [],
+      parts: [{ end: text.length, english, chinese }],
+      short: chinese || undefined,
+    }
+  }
+  const marks = selectMarks(text, data, index).filter(
+    (mark) =>
+      links.every((link) => mark.end <= link.start || mark.start >= link.end) &&
+      ends.every(({ end }) => mark.end <= end || mark.start >= end),
+  )
+  return { text, links, marks, parts: ends }
 }
 export function grammarHints(text: string) {
   const rules: [RegExp, string, string][] = [
@@ -736,9 +1104,13 @@ export function planKey(profile: Profile) {
   return [
     profile.level,
     profile.lexical,
-    profile.languageShare.toFixed(2),
+    shareOf(profile).toFixed(2),
+    profile.simplifyEnglish,
     profile.syntax.toFixed(2),
     profile.span.toFixed(2),
     profile.goals.join(','),
+    profile.foreignPages,
+    profile.rewriteUnit,
+    profile.mode === 'full' ? profile.fullChinese : '',
   ].join('/')
 }

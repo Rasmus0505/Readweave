@@ -25,5 +25,8 @@ jobs:
       - run: npx playwright install chromium --no-shell
       - run: npm run try -- --check
       - run: npm run e2e
+      - run: npm run stability
       - run: npm run scopes
+      - run: npm run languages
+      - run: npm run full
       - run: npm run pack

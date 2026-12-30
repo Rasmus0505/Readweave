@@ -48,6 +48,44 @@ test('starts private-by-default for remote content and automatic audio', () => {
   assert.ok(isExcluded('mail.example.org', profile))
   assert.equal(isExcluded('myexample.org', profile), false)
 })
+test('original-only mode keeps the page text and maps Chinese ranges to English without remote assistance', async () => {
+  const data = initial()
+  const source = '了解人工智能与机器学习。'
+  assert.equal(data.profile.originalOnly, false)
+  data.profile.originalOnly = true
+  assert.equal(restore(data).profile.originalOnly, true)
+  const same = await makeLine(source, data, {
+    remote: { text: 'I like reading.', reason: 'test' },
+    originalOnly: true,
+  })
+  assert.equal(same.text, source)
+  assert.ok(
+    same.marks.some(
+      (mark) =>
+        ({ 人工智能: 'artificial intelligence', 机器学习: 'machine learning' })[
+          source.slice(mark.start, mark.end)
+        ] === mark.term,
+    ),
+  )
+  assert.equal(
+    (await makeLine('They make use of a map.', data, { originalOnly: true })).text,
+    'They make use of a map.',
+  )
+  assert.equal((await makeLine('They make use of a map.', data)).text, 'They use a map.')
+})
+test('reading switches survive backup; older profiles preserve the original defaults', () => {
+  const data = initial()
+  data.profile.hoverHints = false
+  data.profile.originalOnly = true
+  const restored = restore(data)
+  assert.equal(restored.profile.hoverHints, false)
+  assert.equal(restored.profile.originalOnly, true)
+  delete data.profile.hoverHints
+  delete data.profile.originalOnly
+  const legacy = restore(data)
+  assert.equal(legacy.profile.hoverHints, true)
+  assert.equal(legacy.profile.originalOnly, false)
+})
 test('a lemma can have independent context-specific senses', async () => {
   const data = initial()
   const river = await lookup('bank', 'We sat on the river bank.', data)
@@ -88,6 +126,94 @@ test('overlapping phrases do not double-highlight; typography is preserved', () 
   )
   assert.equal(counts('中文 plus one').english, 2)
 })
+test('long fixed expressions and inflected collocations stay intact through lookup', async () => {
+  const data = initial()
+  for (const term of ['as far as I know', 'a growing body of evidence', 'at the beginning of this year']) {
+    const marks = selectMarks(term, data, index)
+    assert.equal(marks.length, 1)
+    assert.equal(term.slice(marks[0].start, marks[0].end), term)
+    assert.ok((await lookup(term, term, data)).meaning)
+  }
+  for (const verb of ['am', 'are', 'is', 'was', 'were']) {
+    const term = `${verb} interested in`
+    const [mark] = selectMarks(term, data, index)
+    assert.equal(term.slice(mark.start, mark.end), term)
+    assert.equal(mark.id, 'w:be interested in')
+    assert.equal((await lookup(term, term, data)).id, mark.id)
+  }
+  const sentence = 'The match was called off.'
+  const [mark] = selectMarks(sentence, data, index)
+  assert.equal(sentence.slice(mark.start, mark.end), 'called off')
+})
+test('mastering a phrase does not shift its highlight onto a component unless that word is due', () => {
+  const data = initial(),
+    now = Date.now(),
+    text = 'coffee shop'
+  const phrase = newCard({ word: text }, { text }, now)
+  phrase.pinned = 'known'
+  data.cards[phrase.id] = phrase
+  assert.deepEqual(selectMarks(text, data, index, now), [])
+  const shop = newCard({ word: 'shop' }, { text }, now)
+  shop.saved = true
+  shop.due = now + dayMs
+  data.cards[shop.id] = shop
+  assert.deepEqual(selectMarks(text, data, index, now), [])
+  const [mark] = selectMarks(text, data, index, shop.due + 1)
+  assert.equal(mark.id, shop.id)
+})
+test('existing bilingual explanations are not translated a second time or split into smaller terms', () => {
+  const data = initial()
+  for (const source of [
+    '人工智能（Artificial Intelligence，缩写 AI）',
+    '人工智能（简称 AI）',
+    '机器学习 (ML)',
+    'AI（人工智能）',
+    'air purifier（空气净化器）',
+    '免费续杯 free refills',
+    '文中的 machine learning 和机器学习。',
+  ])
+    assert.equal(offlineRewrite(source, data), source)
+  assert.equal(
+    offlineRewrite('人工智能（AI）有助于机器学习。', data),
+    '人工智能（AI）有助于 machine learning。',
+  )
+  const once = offlineRewrite('科学家、科学家、科学家。', data)
+  assert.equal(once, 'Scientists、科学家、科学家。')
+  assert.equal(offlineRewrite(once, data), once)
+})
+test('appended punctuation does not reshuffle equivalent targets or normalize surrounding whitespace', () => {
+  const data = initial()
+  for (const suffix of ['', '。', '！', '……', '，', '。\n']) {
+    assert.equal(offlineRewrite('机器学习和深度学习' + suffix, data), 'Machine learning 和深度学习' + suffix)
+  }
+  assert.equal(
+    offlineRewrite('  标题：  机器学习  ，  下一行。\n', data),
+    '  标题：  machine learning  ，  下一行。\n',
+  )
+  assert.match(
+    offlineRewrite('（机器学习）是一个领域。', data),
+    /^（(?:machine learning|机器学习)）是 ?(?:一个领域|a field)。$/,
+  )
+})
+test('terms do not split occupational names, plural suffixes or labels', () => {
+  const data = initial()
+  Object.assign(data.profile, levelDefaults(6))
+  for (const source of ['中文名', '健康码', '抗日战争']) {
+    assert.equal(offlineRewrite(source, data), source)
+  }
+  assert.doesNotMatch(offlineRewrite('大数据分析', data), /大 data analysis/)
+})
+test('English simplification leaves compounds and filenames intact and keeps heading case', () => {
+  const data = initial()
+  assert.equal(
+    offlineRewrite('The pre-purchased tickets were subsequently stored in purchased.zip.', data),
+    'The pre-purchased tickets were later stored in purchased.zip.',
+  )
+  assert.equal(offlineRewrite('NUMEROUS TICKETS PURCHASED', data), 'MANY TICKETS BOUGHT')
+  assert.equal(offlineRewrite('In the event that we arrive early, wait.', data), 'If we arrive early, wait.')
+  Object.assign(data.profile, levelDefaults(4))
+  assert.equal(offlineRewrite('The meeting was put off-site.', data), 'The meeting was put off-site.')
+})
 test('mixed-language output avoids splitting compounds and approximates progression', () => {
   const data = initial(),
     text = '这家咖啡店周末提供免费续杯。'
@@ -104,18 +230,18 @@ test('mixed-language output avoids splitting compounds and approximates progress
     'The meeting was postponed until Friday.',
   )
 })
-test('locked, sensitive, changed number, changed negative or malicious output cannot replace protected facts', async () => {
+test('a rewrite that loses a figure, a negation or a name, or carries markup, is refused', async () => {
   const data = initial()
   for (const source of [
     '合同金额为 12 万元。',
     '验证码 445522',
     '本季度营收增长 12%。',
     'The drug dosage was approximately 2 mg.',
-    '“会议被推迟了。”',
   ]) {
-    const line = await makeLine(source, data, false, { text: 'Other text', reason: 'model' })
-    assert.equal(line.text, source)
-    assert.equal(line.protected, true)
+    const line = await makeLine(source, data, { remote: { text: 'Other text', reason: 'model' } })
+    assert.notEqual(line.text, 'Other text')
+    // What stands there instead still has every figure in it.
+    for (const figure of source.match(/\d+/g) || []) assert.ok(line.text.includes(figure), line.text)
   }
   assert.ok(sensitive('Email: alex@example.org'))
   assert.ok(sensitive('call 138 0000 1234'))
@@ -126,20 +252,15 @@ test('locked, sensitive, changed number, changed negative or malicious output ca
   assert.equal(validChange('I saw an old tree.', '<script>run()</script>'), false)
   assert.equal(validChange('They went to Berlin.', 'They went to Rome.'), false)
   assert.equal(validChange('We work in London.', 'We have jobs in London.'), true)
-  assert.equal(
-    (await makeLine('这家咖啡店周末提供免费续杯。', data, true)).text,
-    '这家咖啡店周末提供免费续杯。',
-  )
 })
-test('personal correction outranks remote output but never overrides risk protection', async () => {
+test('personal correction outranks remote output, and an empty one keeps the original', async () => {
   const data = initial(),
     source = 'Renewable energy is useful.'
   data.corrections['s:' + source] = 'Clean energy is useful.'
   assert.equal(
-    (await makeLine(source, data, false, { text: 'An alternative.', reason: 'remote' })).text,
+    (await makeLine(source, data, { remote: { text: 'An alternative.', reason: 'remote' } })).text,
     data.corrections['s:' + source],
   )
-  assert.equal((await makeLine(source, data, true)).text, source)
   data.corrections['s:' + source] = ''
   assert.equal((await makeLine(source, data)).text, source)
 })
@@ -148,18 +269,24 @@ test('site corrections survive a backup without appearing on another host', asyn
     source = 'Renewable energy is useful.'
   data.corrections[correctionKey(source, 'one.example')] = 'Clean energy is useful.'
   const saved = restore(data)
-  assert.equal(
-    (await makeLine(source, saved, false, undefined, '', 'one.example')).text,
-    'Clean energy is useful.',
-  )
-  assert.equal((await makeLine(source, saved, false, undefined, '', 'two.example')).text, source)
+  assert.equal((await makeLine(source, saved, { site: 'one.example' })).text, 'Clean energy is useful.')
+  assert.equal((await makeLine(source, saved, { site: 'two.example' })).text, source)
 })
 test('additional offline phrases remain intact and have a Chinese gloss', async () => {
-  const data = initial(),
-    line = await makeLine('家里还缺一台空气净化器。', data)
+  const data = initial()
+  // The phrase holds a word a B1 reader may not know, so it waits for a stronger one.
+  Object.assign(data.profile, levelDefaults(5))
+  const line = await makeLine(
+    '家里还缺一台空气净化器，因为最近外面的空气一直不太好，孩子晚上总是咳嗽，睡得也不踏实。',
+    data,
+  )
   assert.match(line.text, /air purifier/)
-  const mark = line.marks[0]
-  assert.equal(line.text.slice(mark.start, mark.end), 'air purifier')
+  assert.ok(
+    line.pieces.some(
+      (piece) =>
+        line.text.slice(piece.start, piece.end) === 'an air purifier' && piece.source.includes('空气净化器'),
+    ),
+  )
   assert.equal((await lookup('air purifier', line.text, data)).meaning, '空气净化器')
 })
 test('checking original or reporting a poor rewrite does not lower ability', () => {

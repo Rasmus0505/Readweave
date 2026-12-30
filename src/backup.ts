@@ -1,4 +1,5 @@
 import {
+  asMode,
   clamp,
   emptyDay,
   initial,
@@ -8,11 +9,14 @@ import {
   safeKey,
   sensitive,
   skillNames,
+  studyFrom,
   type Card,
   type Data,
   type Lesson,
   type Skill,
 } from './model.ts'
+import { webDictionaries } from './dictionaries.ts'
+import { foreignChoices } from './tongue.ts'
 
 function cleanObject(input: unknown) {
   return JSON.parse(JSON.stringify(input), (key, value) => (key && !safeKey(key) ? undefined : value))
@@ -52,19 +56,65 @@ export function restore(input: unknown): Data {
   Object.assign(profile, levelDefaults(number(source.level, 0, 6)))
   for (const key of ['languageShare', 'syntax', 'span', 'aid'] as const)
     profile[key] = number(source[key], 0.02, 1)
+  if (!source.mode) profile.languageShare = levelDefaults(profile.level).languageShare
+  else profile.mode = asMode(source.mode)
+  profile.studyShare = source.studyShare ? number(source.studyShare, 0.02, 1) : studyFrom(profile.languageShare)
+  if (['auto', 'words', 'sentences'].includes(source.rewriteUnit)) profile.rewriteUnit = source.rewriteUnit
+  else if (source.sentenceEngine === false) profile.rewriteUnit = 'words'
+  if (['hover', 'below', 'blur'].includes(source.fullChinese)) profile.fullChinese = source.fullChinese
   profile.lexical = number(source.lexical, 100, 50000)
-  for (const key of ['goals', 'interests', 'excluded'] as const) profile[key] = strings(source[key], 500)
+  for (const key of ['goals', 'interests', 'excluded', 'localOnly'] as const)
+    profile[key] = strings(source[key], 500)
   profile.aim = asString(source.aim)
   for (const key of [
     'initialized',
     'interfaceText',
+    'originalOnly',
+    'hoverHints',
     'privateMode',
     'checks',
     'rewards',
     'coachMemory',
     'autoReview',
+    'autoCollect',
+    'dailyDrill',
+    'autoTune',
+    'simplifyEnglish',
+    'dockOn',
+    'pairEnglish',
+    'pairBlur',
+    'selectTranslate',
+    'writeHelp',
+    'subtitles',
+    'dictAuto',
   ] as const)
     if (typeof source[key] === 'boolean') profile[key] = source[key]
+  if (!source.mode) profile.interfaceText = true
+  if (['auto', 'light', 'dark'].includes(source.theme)) profile.theme = source.theme
+  if (['marker', 'thread', 'dot'].includes(source.markStyle)) profile.markStyle = source.markStyle
+  if (source.dock === 'left') profile.dock = 'left'
+  if (['tint', 'line', 'off'].includes(source.changeStyle)) profile.changeStyle = source.changeStyle
+  if (!source.look) {
+    if (profile.markStyle === 'marker') profile.markStyle = 'thread'
+    if (profile.changeStyle === 'tint') profile.changeStyle = 'line'
+  }
+  if (foreignChoices.includes(source.foreignPages)) profile.foreignPages = source.foreignPages
+  if (Array.isArray(source.dicts)) {
+    const dicts = [...new Set(strings(source.dicts, 40))].filter((id) =>
+      /^(?:zh|en|own-[\da-f]{8})$/.test(id),
+    )
+    if (dicts.length) profile.dicts = dicts
+  }
+  if (Array.isArray(source.webDicts))
+    profile.webDicts = strings(source.webDicts, 40).filter((id) => Object.hasOwn(webDictionaries, id))
+  if (source.recallGoal) profile.recallGoal = number(source.recallGoal, 0.8, 0.97)
+  if (source.reader) {
+    profile.reader.size = number(source.reader.size, 16, 30)
+    profile.reader.leading = number(source.reader.leading, 1.5, 2.4)
+    profile.reader.width = number(source.reader.width, 520, 900)
+    if (source.reader.face === 'sans') profile.reader.face = 'sans'
+    if (['paper', 'night'].includes(source.reader.tone)) profile.reader.tone = source.reader.tone
+  }
   const voice = source.voice || {}
   for (const key of ['accent', 'voice'] as const)
     if (typeof voice[key] === 'string') profile.voice[key] = asString(voice[key])
@@ -112,16 +162,20 @@ export function restore(input: unknown): Data {
       'lookups',
     ] as const)
       card[field] = number(entry[field])
+    if (entry.stability) card.stability = number(entry.stability, 0.1, 36500)
+    if (entry.difficulty) card.difficulty = number(entry.difficulty, 1, 10)
     for (const [skill, pair] of pairs(entry.skills))
       if (Object.hasOwn(skillNames, skill) && Array.isArray(pair))
         card.skills[skill as Skill] = [number(pair[0]), number(pair[1])]
     if (Array.isArray(entry.examples))
-      card.examples = entry.examples.slice(-6).map((example: any) => ({
-        text: asString(example.text),
-        original: asString(example.original),
-        site: asString(example.site),
-        surface: asString(example.surface, 125),
-      }))
+      card.examples = entry.examples
+        .slice(-6)
+        .map((example: any) => ({
+          text: asString(example.text),
+          original: asString(example.original),
+          site: asString(example.site),
+          surface: asString(example.surface, 125),
+        }))
     data.cards[key] = card
   }
   for (const [date, sourceDay] of pairs(raw.days)) {
@@ -162,25 +216,46 @@ export function restore(input: unknown): Data {
   for (const key of Object.keys(data.quality) as (keyof typeof data.quality)[])
     data.quality[key] = number(raw.quality?.[key])
   if (Array.isArray(raw.chats))
-    data.chats = raw.chats.slice(-100).map((item: any) => ({
-      role: item.role === 'user' ? 'user' : 'assistant',
-      text: asString(item.text, 24000),
-      at: number(item.at),
-    }))
+    data.chats = raw.chats
+      .slice(-100)
+      .map((item: any) => ({
+        role: item.role === 'user' ? 'user' : 'assistant',
+        text: asString(item.text, 24000),
+        at: number(item.at),
+      }))
   data.goalLog = strings(raw.goalLog)
   if (Array.isArray(raw.probes))
-    data.probes = raw.probes.slice(-100).map((item: any) => ({
-      at: number(item.at),
-      band: Math.round(number(item.band, 0, 6)),
-      right: number(item.right, 0, 8),
-      total: 8,
-      reading: number(item.reading),
-      answers: Array.isArray(item.answers)
-        ? item.answers
-            .slice(0, 8)
-            .map((answer: any) => ({ level: number(answer.level, 0, 6), pass: answer.pass === true }))
-        : [],
-    }))
+    data.probes = raw.probes
+      .slice(-100)
+      .map((item: any) => ({
+        at: number(item.at),
+        band: Math.round(number(item.band, 0, 6)),
+        right: number(item.right, 0, 8),
+        total: 8,
+        reading: number(item.reading),
+        answers: Array.isArray(item.answers)
+          ? item.answers
+              .slice(0, 8)
+              .map((answer: any) => ({ level: number(answer.level, 0, 6), pass: answer.pass === true }))
+          : [],
+      }))
+  if (Array.isArray(raw.trail))
+    data.trail = raw.trail.slice(-90).flatMap((item: any) => {
+      const text = asString(item?.text, 400),
+        original = asString(item?.source, 400)
+      return text && original && !sensitive(text) && !sensitive(original)
+        ? [
+            {
+              at: number(item.at),
+              text,
+              source: original,
+              site: asString(item.site),
+              words: strings(item.words, 8),
+            },
+          ]
+        : []
+    })
+  data.drills = strings(raw.drills, 400).filter((day) => /^\d{4}-\d\d-\d\d$/.test(day))
   data.changed = number(raw.changed)
   return data
 }
