@@ -329,6 +329,8 @@ export interface PageInfo {
   tongue?: string
   /** Why a page in another language cannot be shown yet. */
   missing?: string
+  /** Sentences of a page in another language are being translated right now. */
+  busy?: boolean
 }
 export function coachSource({
   tabId,

@@ -134,8 +134,17 @@ export function Popup() {
               <button class="link" onClick={() => go('pack/' + info.tongue)}>
                 这是{tongueName(info.tongue)}网页，下载翻译后就能变 <ChevronRight size={14} />
               </button>
+            ) : info.missing === 'unavailable' ? (
+              `这是${tongueName(info.tongue)}网页，这个浏览器不能翻译这种语言。`
             ) : info.missing ? (
-              `这是${tongueName(info.tongue)}网页，这个浏览器暂时不能翻译。`
+              <>
+                {tongueName(info.tongue)}没有译成：{info.missing}。
+                <button class="link" onClick={() => go('pack/' + info.tongue)}>
+                  检查{tongueName(info.tongue)}翻译 <ChevronRight size={14} />
+                </button>
+              </>
+            ) : info.busy && !info.changed ? (
+              `正在翻译${tongueName(info.tongue)}，第一次要等引擎打开。`
             ) : (
               `这是${tongueName(info.tongue)}网页。`
             )}

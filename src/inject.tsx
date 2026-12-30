@@ -254,6 +254,7 @@ function install() {
           : wholeOff
             ? 'download'
             : undefined,
+      busy: active && foreign.busy(),
     }
   }
   function paint() {
@@ -2989,6 +2990,14 @@ ${changeRule('-fresh', darkPage, true)}`
   }
   const modeName = (mode: Mode) => modes.find(([id]) => id === mode)![1]
   const setMode = (mode: Mode) => void request('mode', { mode }).catch(fail)
+  async function again() {
+    try {
+      await request('renew')
+      foreign.retry()
+    } catch (error) {
+      fail(error)
+    }
+  }
   /** Says what this page is being turned into, or what is needed first. */
   function ThirdLabel() {
     const name = tongueName(tongue),
@@ -3003,12 +3012,19 @@ ${changeRule('-fresh', darkPage, true)}`
           下载{name}翻译
         </button>
       )
-    if (missing)
+    if (missing === 'unavailable')
       return (
-        <span class="label" title={missing === 'unavailable' ? '这个浏览器不能在本机翻译这种语言' : missing}>
+        <span class="label" title="这个浏览器不能在本机翻译这种语言">
           {name} · 暂时不能翻译
         </span>
       )
+    if (missing)
+      return (
+        <button class="plain small" title={missing} onClick={() => void again()}>
+          {name}没译成，再试一次
+        </button>
+      )
+    if (foreign.busy() && !foreign.placed().length) return <span class="label">{name} · 正在翻译</span>
     const shape = pairing ? 'pair' : settings.profile.foreignShape
     return (
       <span class="label">

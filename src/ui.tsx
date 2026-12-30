@@ -663,7 +663,8 @@ export function useEverywhere() {
 export function Pack({ from, title, about }: { from: string; title: string; about?: string }) {
   const { snap, notice, refresh } = useStore()
   const [share, setShare] = useState<number>(),
-    [seen, setSeen] = useState('')
+    [seen, setSeen] = useState(''),
+    [tried, setTried] = useState('')
   const loading = share !== undefined
   const main = from === 'zh'
   const state = main ? snap.engine : seen
@@ -684,6 +685,19 @@ export function Pack({ from, title, about }: { from: string; title: string; abou
       await refresh()
     }
   }
+  /** Runs where web pages are translated, so it fails for the same reason a page would. */
+  async function tryOut() {
+    setTried('正在试译…')
+    try {
+      // The language's own name for itself is a text that exists in every language.
+      const text = new Intl.DisplayNames([from], { type: 'language' }).of(from) || from
+      const said = await request<string>('tryPack', { from, text })
+      setTried(`能用：${text} → ${said}。回到网页就会继续翻译。`)
+      await request('engine')
+    } catch (error) {
+      setTried(`不能用：${speakableError(error)}。完全退出浏览器再打开，然后再试一次。`)
+    }
+  }
   return (
     <div class="spread engine">
       <div>
@@ -699,10 +713,16 @@ export function Pack({ from, title, about }: { from: string; title: string; abou
                 ? `正在下载 ${Math.round(share * 100)}%，完成前请不要关掉这一页。`
                 : about || '下载一次，之后在这台电脑上翻译，不联网。'}
         </p>
+        {tried && <p role="status">{tried}</p>}
       </div>
       {state && state !== 'available' && state !== 'unavailable' && (
         <button class="outline" disabled={loading} onClick={download}>
           {loading ? '下载中…' : '下载'}
+        </button>
+      )}
+      {!main && state === 'available' && (
+        <button class="outline" onClick={tryOut}>
+          试一下
         </button>
       )}
     </div>

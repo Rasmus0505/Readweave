@@ -19,13 +19,17 @@
 - **只想用：** 到[发布页](https://github.com/Rasmus0505/Readweave/releases)下载文件名以 `Chromium.zip` 结尾的安装包，解压即可。
 - **拉了源码：** 装好 [Node.js](https://nodejs.org)（LTS 版），双击 `双击生成插件.cmd`，完成后会自动打开 `dist/chromium`。其他系统运行 `node tools/setup.mjs`。
 
-- **首次安装：** 在发布页选择文件名以 `Chromium.zip` 结尾的安装包，解压至固定文件夹，不要下载 GitHub 的 Code → Download ZIP（那是源码）。无需 Node.js 或 API Key。本文对应 0.7.0 源码；发布页若仍是旧版，可按下方步骤自行构建。
+- **首次安装：** 在发布页选择文件名以 `Chromium.zip` 结尾的安装包，解压至固定文件夹，不要下载 GitHub 的 Code → Download ZIP（那是源码）。无需 Node.js 或 API Key。本文对应 0.7.1 源码；发布页若仍是旧版，可按下方步骤自行构建。
 - **日常 Chrome / Edge：** 在 `chrome://extensions/` 或 `edge://extensions/` 开启开发者模式，点击「加载已解压的扩展程序」，选择解压后直接包含 `manifest.json` 的目录。自行构建则选 `dist/chromium`。安装后不要移动此目录。
 - **从旧版更新：** 先导出完整 JSON 备份（0.2.0 在「阅读偏好 → 数据与迁移」，0.3.0 起在「设置 → 数据与备份」）。把新版解压到原插件文件夹，或在原位置重新构建。在扩展管理页点击织读的「重新加载」，再刷新正在读的网页，不必卸载。使用指南末尾可以核对版本。
 - **Firefox 142+ 桌面：** 打开 `about:debugging#/runtime/this-firefox`，点「临时载入附加组件」，选择 `dist/firefox/manifest.json` 或 Firefox 临时包。重启后需重新载入，长期安装需要签名。
 - **Safari：** `dist/safari` 是供 macOS 上 Safari Web Extension Converter 使用的源目录，未转换、签名或在 Apple 设备上验证。不是可直接安装的应用。
 
 本机试用入口需要 Node.js、项目依赖和 Playwright 的 Chromium。日常浏览器只需已构建的扩展目录，不需要 Node.js、服务器或后台常驻程序。详细图文入口见 [先看这里](先看这里.txt)。
+
+## 0.7.1 修了什么
+
+其他语言的网页（例如越南语论坛）有时没有变化，也不说原因：浏览器的翻译引擎报错或卡住时，织读把这些段落悄悄留成了原文。现在引擎出错会重新打开再试；仍不行时，右下角显示「没译成，再试一次」，弹窗写出原因，「检查翻译」页可以当场试译一句。卡住的引擎最多等 30 秒。
 
 ## 0.7.0 有什么不同
 
@@ -161,7 +165,7 @@ npm run pack
 
 `npm run try` 启动专用体验窗口。没有安装 Playwright 的 Chromium 时，回归测试会改用本机的 Chrome；用 PowerShell 执行 `$env:READWEAVE_BROWSER='msedge'; npm run e2e; npm run stability` 可以改测 Edge。`FIREFOX_PATH` 可以指定本机的 Firefox。稳定性测试逐帧检查网页重绘和阅读器位置，详见 [产品与验收](docs/产品与验收.md)。每次回归独立运行，使用自建示例和虚构数据，不要求提交密钥。`npm run pack` 对构建结果和源码进行白名单打包，重新解压逐文件比对，输出 `release/` 和 `SHA256SUMS.txt`。源码包不含词典缓存和二进制依赖。
 
-**发布：** 改好 `package.json` 里的版本号并推送后，再推送同名标签（例如 `git tag v0.7.0`、`git push origin v0.7.0`），GitHub 会自动构建、测试、打包并放到发布页。平时的推送只验证，不发布。
+**发布：** 改好 `package.json` 里的版本号并推送后，再推送同名标签（例如 `git tag v0.7.1`、`git push origin v0.7.1`），GitHub 会自动构建、测试、打包并放到发布页。平时的推送只验证，不发布。
 
 ## 工程索引
 

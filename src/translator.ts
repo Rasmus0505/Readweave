@@ -68,12 +68,60 @@ export function openPack(from: string, to = 'en', progress?: (share: number) => 
   }
   return engine
 }
+/** An engine that would not open or stopped answering, so the sentences behind it do not each wait for it again. */
+const broken = new Map<string, { reason: string; until: number }>()
+export const renewEngines = () => broken.clear()
+class Stuck extends Error {}
+function within<Result>(work: Promise<Result>, limit: number, reason: string) {
+  let timer: ReturnType<typeof setTimeout>
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Stuck(reason)), limit)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+function dropEngine(from: string, to: string, dead: Promise<Engine>) {
+  if (from === 'zh' && to === 'en') {
+    if (engine === dead) engine = undefined
+  } else if (from === 'en' && to === 'zh') {
+    if (reverse === dead) reverse = undefined
+  } else if (hops.get(from + '>' + to) === dead) hops.delete(from + '>' + to)
+  void dead.then((old) => old.destroy?.()).catch(() => {})
+}
+export const engineLimits = { open: 30_000, sentence: 20_000 }
+/** The browser may shut its translator down at any time, and an engine opened before that never works again. */
+async function attempt(text: string, from: string, to: string) {
+  const key = from + '>' + to
+  const down = broken.get(key)
+  if (down && down.until > Date.now()) throw Error(down.reason)
+  for (let last = false; ; last = true) {
+    const opened = openPack(from, to)
+    let open = false
+    try {
+      const ready = await within(opened, engineLimits.open, '翻译引擎一直没有打开')
+      open = true
+      const result = (await within(ready.translate(text), engineLimits.sentence, '翻译引擎没有回应')).trim()
+      if (!result && text.trim()) throw Error('翻译引擎没有给出译文')
+      broken.delete(key)
+      return result
+    } catch (error) {
+      dropEngine(from, to, opened)
+      const stuck = error instanceof Stuck
+      if (!stuck && !last) continue
+      const said = error instanceof Error ? error.message : String(error)
+      const reason = open || stuck ? said : '翻译引擎打不开：' + said
+      if (stuck || !open) broken.set(key, { reason, until: Date.now() + 60_000 })
+      throw Error(reason)
+    }
+  }
+}
 /** One sentence of a page, with its link tags left in. */
 export async function hop(text: string, from: string, to: string, keep: boolean) {
   const key = from + '>' + to + text
   const known = plain.get(key)
   if (known !== undefined) return known
-  let result = (await (await openPack(from, to)).translate(text)).trim()
+  let result = await attempt(text, from, to)
   // Small models like to close a menu entry with a full stop.
   if (!/[.!?。！？]\s*$/.test(text)) result = result.replace(/(?<![.。])[.。]$/, '')
   if (keep) {

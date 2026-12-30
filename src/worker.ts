@@ -44,7 +44,15 @@ import { clearDictionaries, consult } from './dictionaries.ts'
 import type { Answer, Asked, Woven } from './foreign.ts'
 import { privateAddress } from './privacy.ts'
 import { foreignChoices, plainCode, shapeOf, untag, type Shape } from './tongue.ts'
-import { convert, engineState, figuresKept, forgetTranslations, hop, translate } from './translator.ts'
+import {
+  convert,
+  engineState,
+  figuresKept,
+  forgetTranslations,
+  hop,
+  renewEngines,
+  translate,
+} from './translator.ts'
 import {
   candidates,
   invoke,
@@ -251,6 +259,7 @@ async function getInfo(tab?: chrome.tabs.Tab): Promise<PageInfo> {
     resting: !!active?.resting,
     tongue: active?.tongue,
     missing: active?.missing,
+    busy: active?.busy,
   }
 }
 function remoteSignal(tab?: chrome.tabs.Tab) {
@@ -662,8 +671,10 @@ async function processForeign(message: Asked & Payload, tab?: chrome.tabs.Tab): 
   const secret = staysHere(tab, message)
   const state = await engineState(from)
   const both = items.map((item) => shape !== 'english' || item.label)
+  const remote = !secret && data.profile.remotePages && candidates(config, 'translate').length > 0
   if (state === 'available') {
     const chinese = (await engineState()) === 'available'
+    let failed = ''
     const work = items.map((item, index) =>
       inTurn(tab?.id ?? -1, async () => {
         const parts = []
@@ -672,18 +683,22 @@ async function processForeign(message: Asked & Payload, tab?: chrome.tabs.Tab): 
           const english = await hop(String(source).slice(0, 2000), from, 'en', !secret)
           parts.push({
             english,
-            chinese: both[index] && chinese ? await hop(english, 'en', 'zh', !secret) : '',
+            // English alone is better than nothing when only the second step fails.
+            chinese: both[index] && chinese ? await hop(english, 'en', 'zh', !secret).catch(() => '') : '',
             gap: item.gaps[at],
           })
         }
         // One sentence the engine cannot handle must not take the rest of the page with it.
         return weaveParts(parts, data, shape, item.label)
-      }).catch(() => null),
+      }).catch((error) => {
+        failed = error instanceof Error ? error.message : String(error)
+        return null
+      }),
     )
-    return { items: await Promise.all(work) }
-  }
-  const remote = !secret && data.profile.remotePages && candidates(config, 'translate').length > 0
-  if (!remote) return { missing: state }
+    const done = await Promise.all(work)
+    if (done.some(Boolean) || !failed) return { items: done }
+    if (!remote) return { items: done, failed }
+  } else if (!remote) return { missing: state }
   const lines = items.flatMap((item, index) =>
     item.parts.map((text, at) => ({ index, at, text: String(text).replace(/\s+/g, ' ').slice(0, 2000) })),
   )
@@ -865,6 +880,7 @@ const pageActions = new Set([
   'resume',
   'changed',
   'foreign',
+  'renew',
   'shape',
 ])
 const privateWrites = new Set([
@@ -1002,8 +1018,17 @@ async function handle(
       await refreshOpen()
       return data.profile.mode
     }
+    case 'renew':
+      renewEngines()
+      return true
+    case 'tryPack': {
+      const from = plainCode(String(message.from))
+      renewEngines()
+      return hop(String(message.text).slice(0, 200), from, 'en', false)
+    }
     case 'engine':
       engineSeen.at = 0
+      renewEngines()
       memoryCache.clear()
       await refreshOpen()
       return engineReady()

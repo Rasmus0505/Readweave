@@ -19,7 +19,8 @@ export type Asked = {
   shape: Shape
   items: { parts: string[]; gaps: string[]; label: boolean }[]
 }
-export type Answer = { items?: (Woven | null)[]; missing?: string }
+/** `failed` says why not one of the lines could be translated. */
+export type Answer = { items?: (Woven | null)[]; missing?: string; failed?: string }
 type Link = { element: Element; start: number; end: number; fixed: boolean; part: number; id: number }
 type Atom = { element: Element; at: number }
 export type Block = {
@@ -84,6 +85,8 @@ export function createForeign<Room>(options: Options<Room>) {
     timer = 0
   /** Why a language cannot be translated now. The others go on. */
   const missing = new Map<string, string>()
+  /** Answers in a row without a single translated line. */
+  let losses = 0
   const everything = () => Array.from(owners.values()).flatMap((set) => Array.from(set))
 
   function collect(root: Node) {
@@ -488,6 +491,17 @@ export function createForeign<Room>(options: Options<Room>) {
         options.failed(answer.missing, tongue)
         return
       }
+      if (answer.failed) {
+        // One odd sentence must not stop the page, but a page where nothing works has to say so.
+        for (const block of chosen) block.state = 'new'
+        const more = Array.from(queue).some((block) => block.tongue === tongue && block.state === 'new')
+        if (++losses >= 2 || (!more && busy <= 1)) {
+          missing.set(tongue, answer.failed)
+          options.failed(answer.failed, tongue)
+        }
+        return
+      }
+      losses = 0
       while (options.hold()) {
         await new Promise((resolve) => setTimeout(resolve, 200))
         if (current !== run) return
@@ -549,6 +563,7 @@ export function createForeign<Room>(options: Options<Room>) {
     clearTimeout(timer)
     timer = busy = 0
     missing.clear()
+    losses = 0
     queue.clear()
     dirty.clear()
     for (const block of everything()) if (block.wrap) restore(block)
@@ -571,6 +586,7 @@ export function createForeign<Room>(options: Options<Room>) {
     retry() {
       if (!missing.size || !near) return
       missing.clear()
+      losses = 0
       for (const parent of owners.keys()) {
         near.unobserve(parent)
         near.observe(parent)
@@ -594,6 +610,7 @@ export function createForeign<Room>(options: Options<Room>) {
         const need = group.filter((block) => !block.woven)
         const answer = need.length ? await options.ask(requestFor(need, 'pair')) : { items: [] }
         if (answer.missing) throw Error('还没有这种语言的翻译包')
+        if (answer.failed) throw Error(answer.failed)
         for (const block of group) {
           const parts = (block.woven || answer.items?.[need.indexOf(block)])?.parts || []
           const text = parts

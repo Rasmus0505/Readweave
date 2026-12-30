@@ -57,6 +57,7 @@ const chinese = {
 const style =
   '<!doctype html><meta charset=utf-8><style>body{font:17px/1.9 sans-serif;max-width:700px;margin:30px auto;color:#222}nav{display:flex;gap:18px;font-size:15px}#remove{width:130px}#login{width:72px}nav button{overflow:hidden;white-space:nowrap}img{width:40px;height:20px}</style>'
 const pages = {
+  vi: `<html lang=vi-VN>${style}<title>Tư vấn</title><article><p id=one>Chào các bác, như tiêu đề em xin tư vấn cấu hình PC với mục đích chính là chạy AI local.<br>Lần đầu đăng bài có thể còn nhiều sai sót mong các bác nhẹ nhàng.</p><p id=two>Để có thể chạy được thì bác cần nhiều tiền hơn. Bác có thể mua máy cũ để tiết kiệm.</p></article>`,
   ja: `<html lang=ja>${style}<title>市立図書館が新しくなりました</title><nav><a href="/home">ホーム</a><a href="/find">検索</a><button id=login>ログイン</button><button id=remove>削除</button></nav><article><h1><a href="/story">市立図書館が新しくなりました</a></h1><p id=one>先月、<a id=link href="/library">市立図書館</a>が駅前に移転しました。新しい建物は明るくて静かなので、毎日多くの人が訪れています。<img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20'%3E%3Crect width='40' height='20' rx='3' fill='%23dfe5e0'/%3E%3C/svg%3E"></p><p id=two>子供たちは一度に十冊まで本を借りることができます。窓際の席は人気があり、週末には朝から列ができます。</p><p id=three>館長は「ここで友達と話してもいいのです」と話しています。二階にはカフェがあり、コーヒーを飲みながら本を読めます。</p><p id=four>詳しい利用案内は<a href="/site">公式サイト</a>をご覧ください。</p><p id=english>This paragraph is already in English and it should stay as it is.</p><pre>設定 = 1</pre></article>`,
   fr: `<html>${style}<title>Une bibliothèque</title><article><h1>Une bibliothèque pour tout le quartier</h1><p id=one><a id=link href="/library">La nouvelle bibliothèque</a> a ouvert ses portes la semaine dernière. Les habitants du quartier peuvent y emprunter des livres gratuitement.</p><p id=two>Elle est ouverte tous les jours, sauf le lundi.</p></article>`,
 }
@@ -85,7 +86,11 @@ try {
   await ctx.route('https://*.example.invalid/**', (route) =>
     route.fulfill({
       contentType: 'text/html; charset=utf-8',
-      body: route.request().url().includes('/fr') ? pages.fr : pages.ja,
+      body: route.request().url().endsWith('/vi')
+        ? pages.vi
+        : route.request().url().includes('/fr')
+          ? pages.fr
+          : pages.ja,
     }),
   )
   const ui = await ctx.newPage()
@@ -244,6 +249,57 @@ try {
     'nothing went through the wrong engine',
   )
   console.log('PASS French works without a lang attribute')
+
+  // The browser says the pack is ready, but nothing comes back. The page has to say so and recover on request.
+  const breakdown = (fail) =>
+    worker.evaluate((fail) => {
+      const before = (globalThis.usual ??= globalThis.Translator)
+      globalThis.Translator = {
+        availability: async () => 'available',
+        create: async (options) => {
+          if (options.sourceLanguage !== 'vi') return before.create(options)
+          return {
+            translate: async () => {
+              if (fail) throw Error('Other generic failures occurred.')
+              return 'I want to build a computer.'
+            },
+          }
+        },
+      }
+    }, fail)
+  await breakdown(true)
+  const viet = await ctx.newPage()
+  viet.on('pageerror', (error) => errors.push('vi ' + error.message))
+  await viet.goto('https://news.example.invalid/vi')
+  const stateOf = () =>
+    worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: 'https://news.example.invalid/vi' })
+      return chrome.tabs.sendMessage(tab.id, { readweave: 'state' }).catch(() => ({}))
+    })
+  await until(async () => /generic failures/.test((await stateOf()).missing || ''), 'failure reported')
+  assert.match(await viet.locator('#one').innerText(), /Chào các bác/)
+  await viet.screenshot({ path: shots + '/failed.png' })
+  const trial = await ctx.newPage()
+  trial.on('pageerror', (error) => errors.push('pack ' + error.message))
+  trial.setDefaultTimeout(6000)
+  await trial.addInitScript(() => {
+    globalThis.Translator = { availability: async () => 'available' }
+  })
+  await trial.goto(root + 'center.html#pack/vi')
+  await trial.getByRole('button', { name: '试一下' }).click()
+  await trial.getByText('不能用：Other generic failures occurred').waitFor()
+  await breakdown(false)
+  await trial.getByRole('button', { name: '试一下' }).click()
+  await trial.getByText('能用：Tiếng Việt').waitFor()
+  await trial.screenshot({ path: shots + '/pack-try.png' })
+  await until(async () => (await stateOf()).changed > 1, 'translated after the engine came back')
+  assert.equal((await stateOf()).missing, '')
+  await trial.close()
+  await viet.close()
+  await worker.evaluate(() => {
+    globalThis.Translator = globalThis.usual
+  })
+  console.log('PASS a translator that fails is reported, can be tried out, and the page recovers')
 
   // The reader opens a page in another language as a finished text.
   await page.goto('https://news.example.invalid/ja')

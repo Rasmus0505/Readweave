@@ -6,6 +6,7 @@ import { pageTongue, shapeOf, splitSentences, tongueOf, untag } from '../src/ton
 import { initial, levelDefaults, shareOf } from '../src/model.ts'
 import { plainText, readDictionary, readMdx, readTable, ripemd128 } from '../src/dictfile.ts'
 import { restore } from '../src/backup.ts'
+import { engineLimits, hop, renewEngines } from '../src/translator.ts'
 import { selectUnits, weaveParts } from '../src/offline.ts'
 
 globalThis.chrome = {
@@ -217,4 +218,43 @@ test('a relationship between two things is not cut in half', () => {
     selectUnits(text, at(3), [], undefined, { wanted: 1 }).map(({ start, end }) => text.slice(start, end))
   assert.ok(!said('睡眠和健康的关系非常重要').includes('健康的关系'))
   assert.ok(said('保持健康的关系很重要').includes('健康的关系'))
+})
+
+test('a translator that died is opened again, and a stuck one says so without holding up the rest', async () => {
+  let opened = 0
+  const use = (translate) => {
+    opened = 0
+    renewEngines()
+    globalThis.Translator = {
+      availability: async () => 'available',
+      create: async () => {
+        const turn = ++opened
+        return { translate: (text) => translate(text, turn), destroy() {} }
+      },
+    }
+  }
+  use(async (text, turn) => {
+    if (turn === 1) throw Error('gone')
+    return 'Hello.'
+  })
+  assert.equal(await hop('Xin chào.', 'vi', 'en', false), 'Hello.')
+  assert.equal(opened, 2)
+  use(async () => {
+    throw Error('gone')
+  })
+  await assert.rejects(hop('Một.', 'cs', 'en', false), /gone/)
+  assert.equal(opened, 2)
+  const usual = engineLimits.sentence
+  engineLimits.sentence = 40
+  try {
+    use(() => new Promise(() => {}))
+    await assert.rejects(hop('Một.', 'pl', 'en', false), /没有回应/)
+    await assert.rejects(hop('Hai.', 'pl', 'en', false), /没有回应/)
+    assert.equal(opened, 1, 'the second sentence does not wait again')
+    use(async () => 'Two.')
+    assert.equal(await hop('Hai.', 'pl', 'en', false), 'Two.')
+  } finally {
+    engineLimits.sentence = usual
+    delete globalThis.Translator
+  }
 })
